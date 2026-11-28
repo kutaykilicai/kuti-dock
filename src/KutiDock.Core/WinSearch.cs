@@ -40,12 +40,32 @@ public static class WinSearch
     public static int Score(string name, string query)
     {
         if (string.IsNullOrWhiteSpace(query) || string.IsNullOrEmpty(name)) return 0;
-        var n = name.ToLower(Format.Tr); var q = query.Trim().ToLower(Format.Tr);
+        int s = ScoreFolded(name.ToLower(Format.Tr), query.Trim().ToLower(Format.Tr));
+        if (s > 0) return s;
+        // 1.6.28: Türkçe karaktersiz yazım da eşleşir ("gorev" → "Görev Yöneticisi", "ajan" → "AJAN", "i" ↔ "ı"); biraz düşük puanla
+        var f = ScoreFolded(Fold(name), Fold(query.Trim()));
+        return f > 0 ? Math.Max(1, f - 5) : 0;
+    }
+
+    /// <summary>Küçük harfe çevrilmiş, aksansız karşılaştırma: ı→i ö→o ü→u ş→s ç→c ğ→g (ve noktalı İ).</summary>
+    public static string Fold(string s)
+    {
+        var sb = new System.Text.StringBuilder(s.Length);
+        foreach (var ch in s.ToLower(Format.Tr))
+            sb.Append(ch switch { 'ı' => 'i', 'ö' => 'o', 'ü' => 'u', 'ş' => 's', 'ç' => 'c', 'ğ' => 'g', 'â' => 'a', 'î' => 'i', 'û' => 'u', _ => ch });
+        return sb.ToString();
+    }
+
+    static int ScoreFolded(string n, string q)
+    {
         if (n == q) return 100;
         var words = n.Split(WordSeparators, StringSplitOptions.RemoveEmptyEntries);
         if (words.Contains(q)) return 90;
         if (n.StartsWith(q)) return 80;
         if (words.Any(w => w.StartsWith(q))) return 60;
+        // 1.6.28: çok sözcüklü sorgu, sırası farklı olsa da her sözcüğü adın bir kelimesinin başıyla eşleşiyorsa ("ajan deepseek")
+        var qt = q.Split(WordSeparators, StringSplitOptions.RemoveEmptyEntries);
+        if (qt.Length > 1 && qt.All(t => words.Any(w => w.StartsWith(t)))) return 55;
         if (q.Length >= 2 && !q.Contains(' ') && string.Concat(words.Select(w => w[0])).StartsWith(q)) return 50;
         return n.Contains(q) ? 40 : 0;
     }

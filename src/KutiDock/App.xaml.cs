@@ -41,6 +41,9 @@ namespace KutiDock
                 case "--everything-tani": EverythingTani(e.Args); return; // 1.6.14: pencere açmadan Everything uçtan uca denetimi
                 case PinSelfTest.Arg: Shutdown(PinSelfTest.Run(e.Args)); return; // 1.6.24: sabitleme mantığı, gerçek sabitlemelere dokunmadan
                 case PickerSelfTest.Arg: Shutdown(PickerSelfTest.Run(e.Args)); return; // 1.6.25: pencere seçici, açık pencereleri yalnızca okur
+                case V170SelfTest.FullscreenArg: Shutdown(V170SelfTest.Fullscreen()); return; // 1.7.0: tam ekran taraması, yalnızca okur
+                case V170SelfTest.SearchArg: V170SelfTest.Search(e.Args).ContinueWith(_ => Dispatcher.Invoke(() => Shutdown(0))); return;
+                case V170SelfTest.MenuArg: V170SelfTest.Menu().ContinueWith(_ => Dispatcher.Invoke(() => Shutdown(0))); return;
                 case "--restore-taskbar": KutiDock.Mac.Core.TaskbarState.Restore(force: true); Shutdown(0); return;
                 case KutiDock.Mac.Core.AutoStart.FallbackArg: KutiDock.Mac.Core.TaskbarState.RestoreIfOrphaned(); Shutdown(0); return;
             }

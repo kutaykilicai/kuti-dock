@@ -40,6 +40,9 @@ internal sealed class MenuBars : IDisposable
     // EVENT_OBJECT_LOCATIONCHANGE'i) bakılır; ayrıca 10 sn boyunca 500 ms'de bir (oyun önce pencere açıp sonra tam ekrana geçer).
     readonly WinEventProc _locationProc;
     readonly DispatcherTimer _fullscreenTimer = new() { Interval = KutiDock.Core.MenuBarFullscreen.BurstInterval };
+    // 1.7.0: ön plandan bağımsız yoklama: oyun ana ekranda tam ekranken ikinci ekranda başka uygulamaya geçilince ya da
+    // Alt+Enter ile pencereli/tam ekran geçilince çubuk durumu her saniye Z sırasına göre yeniden verilir (takılı kalmaz).
+    readonly DispatcherTimer _scanTimer = new() { Interval = TimeSpan.FromMilliseconds(KutiDock.Core.FullscreenDecision.PollIntervalMs(false)) };
     IntPtr _locationHook;
     uint _locationPid;
     DateTime _burstUntil;
@@ -72,6 +75,8 @@ internal sealed class MenuBars : IDisposable
             CheckFullscreen();
             if (DateTime.UtcNow >= _burstUntil) _fullscreenTimer.Stop();
         };
+        _scanTimer.Tick += (_, _) => CheckFullscreen();
+        _scanTimer.Start();
         AppName = "";
         UpdateActiveApp(GetForegroundWindow());
         Sync();
@@ -165,7 +170,30 @@ internal sealed class MenuBars : IDisposable
     {
         if (_disposed) return;
         foreach (var bar in _bars) bar.UpdateFullscreen();
+        UpdateLanguage();
     }
+
+    string? _lastLanguage;
+
+    /// <summary>Etkin pencerenin klavye düzeni değişince çubuktaki dil göstergesini günceller (en çok saniyede bir bakılır).</summary>
+    void UpdateLanguage()
+    {
+        try
+        {
+            var fg = GetForegroundWindow();
+            uint thread = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, out _);
+            int langId = thread == 0 ? 0 : (int)((long)GetKeyboardLayout(thread) & 0xFFFF);
+            string? code = langId == 0 ? _lastLanguage : KutiDock.Core.InputLanguage.Short(langId);
+            if (code == _lastLanguage && _languageShownCount == _bars.Count) return;
+            _lastLanguage = code;
+            _languageShownCount = _bars.Count;
+            bool multiple = GetKeyboardLayoutList(0, null) > 1;
+            foreach (var bar in _bars) bar.ShowLanguage(code, multiple);
+        }
+        catch (Exception ex) { Log.Error(ex, "Input language"); }
+    }
+
+    int _languageShownCount = -1;
 
     /// <summary>Back from sleep, lock or a user switch: everything may be stale.</summary>
     public void Refresh()
@@ -178,7 +206,11 @@ internal sealed class MenuBars : IDisposable
     }
 
     /// <summary>Screen off or session locked: nobody sees the status icons, stop polling them.</summary>
-    public void SetPaused(bool paused) => _status.SetPaused(paused);
+    public void SetPaused(bool paused)
+    {
+        _status.SetPaused(paused);
+        if (paused) _scanTimer.Stop(); else if (!_disposed) _scanTimer.Start();
+    }
 
     public void UpdateClock()
     {
@@ -203,6 +235,7 @@ internal sealed class MenuBars : IDisposable
         if (_foregroundHook != IntPtr.Zero) UnhookWinEvent(_foregroundHook);
         _foregroundHook = IntPtr.Zero;
         _fullscreenTimer.Stop();
+        _scanTimer.Stop();
         if (_locationHook != IntPtr.Zero) UnhookWinEvent(_locationHook);
         _locationHook = IntPtr.Zero;
         foreach (var bar in _bars) bar.Close();

@@ -116,6 +116,9 @@ internal sealed class DockWindow : Window
     string _displayLayout = "";
     readonly DispatcherTimer _displayCheck = new() { Interval = TimeSpan.FromMilliseconds(400) };
     readonly DispatcherTimer _followTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
+    // 1.7.0: tam ekran kararı ön plandan bağımsız, Z sırasına göre saniyede bir yeniden verilir (Alt+Enter, ikinci ekranda oyun).
+    readonly DispatcherTimer _fullscreenScanTimer = new() { Interval = TimeSpan.FromMilliseconds(KutiDock.Core.FullscreenDecision.PollIntervalMs(false)) };
+    bool _explorerFullscreen;
     int _edgeDwell;
 
     // Sleep, lock, screen off: why the dock is paused (it runs again when none is left)
@@ -226,6 +229,8 @@ internal sealed class DockWindow : Window
             CheckDisplays();
         };
         _followTimer.Tick += (_, _) => FollowPointer();
+        _fullscreenScanTimer.Tick += (_, _) => RecheckFullscreen();
+        _fullscreenScanTimer.Start();
         _settleTimer.Tick += (_, _) =>
         {
             // Monitors and Explorer settle a few seconds after waking up: look once more.
@@ -329,6 +334,7 @@ internal sealed class DockWindow : Window
         Try(() => _appBar?.Dispose(), "Releasing the Dock's screen space");
         _appBar = null;
         _followTimer.Stop();
+        _fullscreenScanTimer.Stop();
         _trashTimer?.Stop();
         _trashWatch?.Dispose();
         _trashWatch = null;
@@ -1798,6 +1804,7 @@ internal sealed class DockWindow : Window
         _menuBars?.SetPaused(true);
         _trashTimer?.Stop();
         _followTimer.Stop();
+        _fullscreenScanTimer.Stop();
         _stack?.Close();
         SetHovered(false);
     }
@@ -1808,6 +1815,7 @@ internal sealed class DockWindow : Window
         Log.Info($"Resumed ({reason})");
         _tracker?.SetPaused(false);
         _menuBars?.SetPaused(false);
+        _fullscreenScanTimer.Start();
         _trashTimer?.Start();
         Revalidate();
         _settleTimer.Stop();
@@ -2004,9 +2012,30 @@ internal sealed class DockWindow : Window
     void OnFullscreenApp(bool fullscreen)
     {
         // Explorer tells every app bar, whatever monitor the app is on (and sometimes reports the desktop).
-        if (fullscreen && !Displays.IsFullscreenAppOn(_hwnd)) return;
+        // 1.7.0: the notification is remembered and the decision retaken; it is no longer dropped when the game is not in front yet.
+        _explorerFullscreen = fullscreen;
+        RecheckFullscreen();
+    }
+
+    /// <summary>1.7.0: Explorer's last word, the foreground window and the z-order scan together decide (see FullscreenDecision).</summary>
+    void RecheckFullscreen()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        bool scan = false;
+        var info = new MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>() };
+        var monitor = _placedMonitor != IntPtr.Zero ? _placedMonitor : MonitorFromWindow(_hwnd, MONITOR_DEFAULTTONEAREST);
+        if (monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info))
+        {
+            var m = info.rcMonitor;
+            try { scan = ZOrderScan.Covered(new KutiDock.Core.Box(m.Left, m.Top, m.Right, m.Bottom)); } catch (Exception ex) { Log.Error(ex, "Fullscreen scan"); }
+        }
+        var fg = GetForegroundWindow();
+        bool desktop = fg != IntPtr.Zero && GetClassName(fg) is "Progman" or "WorkerW";
+        bool explorer = _explorerFullscreen && Displays.IsFullscreenAppOn(_hwnd);
+        bool fullscreen = KutiDock.Core.FullscreenDecision.Hides(false, scan, explorer, true, desktop);
         if (_fullscreen == fullscreen) return;
         _fullscreen = fullscreen;
+        Log.Info($"Dock: {(fullscreen ? "hidden (full-screen app)" : "shown")}");
 
         if (fullscreen)
         {

@@ -1,7 +1,7 @@
 namespace KutiDock.Core;
 
 /// <summary>Bir menü öğesinin yaptığı iş (1.6.6 Finder tarzı üst çubuk).</summary>
-public enum MenuCommand { None, Keys, About, Hide, HideOthers, Quit, CloseWindow, Minimize, Zoom, BringAllToFront, Open }
+public enum MenuCommand { None, Keys, About, Hide, HideOthers, Quit, CloseWindow, Minimize, Zoom, BringAllToFront, Open, Reveal }
 
 /// <summary>Menü öğesi. Keys: Arg kısayolu öndeki pencereye gönderilir; Open: Arg kabuk yolu açılır.</summary>
 public sealed record MenuEntry(string Text, MenuCommand Command = MenuCommand.None, string? Arg = null, string? Shortcut = null)
@@ -21,7 +21,8 @@ public static class GenericMenus
 {
     public static MenuSpec AppMenu(string app) => new(app,
     [
-        new($"{app} hakkında (dosya konumu)", MenuCommand.About),
+        new($"{app} hakkında…", MenuCommand.About),
+        new("Dosya konumunu göster", MenuCommand.Reveal),
         MenuEntry.Separator,
         new($"{app} uygulamasını gizle", MenuCommand.Hide),
         new("Diğerlerini gizle", MenuCommand.HideOthers),

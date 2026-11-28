@@ -200,14 +200,22 @@ internal sealed class AppMenus
         switch (e.Command)
         {
             case MenuCommand.Keys:
-                if (!_desktop) Activate();
-                SendKeys(e.Arg);
+                // 1.7.0: pencere gerçekten öne geçene dek beklenir; Kes/Kopyala/Yapıştır klasik metin kutularına doğrudan gider
+                _ = DeliverAsync(e.Arg);
                 break;
             case MenuCommand.Open: Shell(e.Arg == "explorer" ? "explorer.exe" : e.Arg!); break;
             case MenuCommand.About:
-                var exe = AppIdentity.FromWindow(Target, ClassOf(Target)).ExePath;
-                if (exe != null) Shell("explorer.exe", $"/select,\"{exe}\"");
+                AboutWindow.Show(MenuCommands.About(Target, AppName));
                 break;
+            case MenuCommand.Reveal:
+            {
+                // 1.7.0: konum açılamazsa sessiz kalmaz; nedenini "Hakkında" penceresi söyler
+                var info = MenuCommands.About(Target, AppName);
+                bool exists(string p) => File.Exists(p) || Directory.Exists(p);
+                if (info.CanReveal(exists) && MenuCommands.Reveal(info.ExePath)) break;
+                AboutWindow.Show(info);
+                break;
+            }
             case MenuCommand.Hide: foreach (var w in AppWindows(same: true)) WindowActions.Minimize(w); break;
             case MenuCommand.HideOthers: foreach (var w in AppWindows(same: false)) WindowActions.Minimize(w); break;
             case MenuCommand.Quit: foreach (var w in AppWindows(same: true)) WindowActions.Close(w); break;
@@ -221,6 +229,12 @@ internal sealed class AppMenus
                 Activate();
                 break;
         }
+    }
+
+    async Task DeliverAsync(string? shortcut)
+    {
+        try { await MenuCommands.SendShortcutAsync(Target, shortcut, _desktop); }
+        catch (Exception ex) { Log.Error(ex, $"Menu shortcut {shortcut}"); }
     }
 
     static void Shell(string file, string? args = null)

@@ -100,7 +100,7 @@ namespace KutiDock
             beh.Children.Add(Toggle("Tam ekran oyun/videoda dock'u gizle", _s.HideOnFullscreen, v => _s.HideOnFullscreen = v));
             beh.Children.Add(Toggle("Windows görev çubuğunu otomatik gizle (çıkınca geri gelir)", _s.AutoHideWindowsTaskbar, v => _s.AutoHideWindowsTaskbar = v));
             beh.Children.Add(Toggle("Windows görev çubuğunu tamamen kaldır (dock kapanınca/çökünce geri gelir)", _s.RemoveWindowsTaskbar, v => _s.RemoveWindowsTaskbar = v));
-            beh.Children.Add(Toggle("Aramada Everything kullan (kapalıyken Windows araması gibi)", _s.SearchWithEverything, v =>
+            beh.Children.Add(Toggle("Aramada Everything da kullan (Başlat sonuçlarına ek kaynak; kapalıyken Windows araması gibi)", _s.SearchWithEverything, v =>
             {
                 _s.SearchWithEverything = v;
                 // 1.6.14: aramadaki anahtarla aynı: açılınca arka planda başlat, kapanınca dock'un başlattığını kapat

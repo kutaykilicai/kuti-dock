@@ -5,7 +5,7 @@ simgesine küçülür; yanında sistem, ses, disk, ağ ve kullanım bilgisi gös
 etkin uygulamanın adını, tepsi simgelerini ve saati gösteren bir menü çubuğu vardır. İsteğe bağlı olarak Windows görev
 çubuğunu tamamen kaldırır.
 
-C#, .NET 8 ve WPF ile yazıldı. Son sürüm: **1.6.25**. Eski adı Kutay Dock.
+C#, .NET 8 ve WPF ile yazıldı. Son sürüm: **1.7.0**. Eski adı Kutay Dock.
 
 ![Kuti Dock](docs/screenshots/dock.png)
 
@@ -107,6 +107,7 @@ tests/KutiDock.Tests  xUnit testleri
 
 Ayrıntılar [CHANGELOG.md](CHANGELOG.md) dosyasında.
 
+- **1.7.0** Tam ekran oyunda (Alt+Enter dahil) üst çubuk ve dock oyunun üstüne binmez: pencere Z sırası taranır. Sağ tık "Hakkında" ve "Dosya konumunu göster" çalışır, Kes/Kopyala/Yapıştır büyük pencerelerde de. Çubuğa Görev Görünümü, giriş dili, tekerlekle ses ve "Denetim Merkezi" paneli (açık pencereler dahil) eklendi. Arama Başlat ile aynı kaynaklardan (Windows Search dizini, Başlat uygulama listesi); Everything ikincil kaynak.
 - **1.6.25** Bir uygulamanın birden çok penceresi varken (iki Gezgin klasörü gibi) simgeye tıklamak pencere seçiciyi açar: her pencere başlığı (Gezgin'de klasör adı) ve canlı önizlemesiyle bir kart, tıklanan öne gelir. Tek pencerede davranış aynı.
 - **1.6.24** Uygulamayı dock'a kendin sabitleyebilirsin: açık uygulamaya sağ tıkla "Dock'a sabitle" (sabitlide "Dock'tan kaldır"), Gezgin'den, masaüstünden ya da Bölmeler'den .exe, .lnk, .url ya da klasör sürükleyip bırak. Sabitli simgeler sürüklenerek sıralanır, dock'tan yukarı çekip bırakınca kaldırılır.
 - **1.6.23** Monitör uyanışında Lively'nin "Gezgin iki kez yeniden başladı" uyarısı giderildi (tepsi hizmeti çubuklar yeniden kurulurken kapatılmaz); duvar kağıdı bekçisi uyanışta da bakar.

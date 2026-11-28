@@ -109,3 +109,12 @@ internal static partial class NativeMethods
     [DllImport("wlanapi.dll")]
     public static extern void WlanFreeMemory(IntPtr memory);
 }
+
+internal static partial class NativeMethods
+{
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetKeyboardLayout(uint threadId);
+
+    [DllImport("user32.dll")]
+    public static extern int GetKeyboardLayoutList(int size, IntPtr[]? list);
+}

@@ -227,30 +227,44 @@ namespace KutiDock.Tiles
             Show(WinSearch.Merge(apps, settings, Array.Empty<QuickHit>()), null);
             string noApp = apps.Count == 0 ? $"\"{q}\" adında yüklü uygulama yok · Enter aç · Esc kapat" : null;
             if (noApp != null) _status.Text = noApp;
-            List<QuickHit> files;
+            // 1.7.0: dosyalar HER ZAMAN Windows Search dizininden (Başlat'la aynı); Everything açıksa dizinde olmayanlar ardına eklenir
+            var files = await WindowsSearch.FilesAsync(q, 8);
+            if (seq != _seq) return;
+            // 1.6.28: dizinden gelen uygulama dosyaları (kısayol/exe) Uygulamalar'a; aynı adlı uygulama zaten listedeyse yinelenmez
+            var appFiles = files.Where(f => f.Kind == HitKind.App).ToList();
+            bool addedApps = false;
+            if (appFiles.Count > 0)
+            {
+                var have = new HashSet<string>(apps.Select(a => WinSearch.Fold(a.Name)));
+                foreach (var f in appFiles) if (have.Add(WinSearch.Fold(f.Name))) { apps.Add(f); addedApps = true; }
+                files = files.Where(f => f.Kind != HitKind.App).ToList();
+                noApp = null;
+            }
             if (_everything)
             {
-                var roots = WindowsSearch.UserRoots();
-                if (!EverythingClient.Running) { StartEverything(); return; } // 1.6.14: kapanmışsa yeniden arka planda başlat
-                var hits = await _ev.Search(WinSearch.EverythingQuery(q, roots), 40);
+                if (!EverythingClient.Running) { Show(WinSearch.Merge(apps, settings, files), null); StartEverything(); return; } // 1.6.14: kapanmışsa arka planda yeniden başlat
+                var roots = WindowsSearch.FixedDriveRoots(); // Everything'in işi: dizinde olmayan (başka sürücü, dizine eklenmemiş) dosyalar
+                var hits = await _ev.Search(q, 40);
                 if (seq != _seq) return;
-                if (hits == null) { if (apps.Count + settings.Count == 0) { _list.Items.Clear(); } _status.Text = "Everything yanıt vermedi."; return; }
-                // 1.6.14: veritabanı henüz yükleniyorsa kısa bekleyip aramayı kendiliğinden yenile
-                bool loaded = EverythingLauncher.DbLoaded();
-                if (EverythingPolicy.ShouldRetry(loaded, hits.Count, _retry))
+                if (hits == null) { if (files.Count == 0 && apps.Count + settings.Count == 0) _list.Items.Clear(); _status.Text = "Everything yanıt vermedi."; }
+                else
                 {
-                    if (noApp == null) _status.Text = "Everything veritabanı yükleniyor…";
-                    int delay = EverythingPolicy.RetryDelaysMs[_retry++];
-                    await Task.Delay(delay);
-                    if (seq == _seq && !_closing) Search();
-                    return;
+                    bool loaded = EverythingLauncher.DbLoaded();
+                    if (EverythingPolicy.ShouldRetry(loaded, hits.Count, _retry))
+                    {
+                        if (noApp == null) _status.Text = "Everything veritabanı yükleniyor…";
+                        int delay = EverythingPolicy.RetryDelaysMs[_retry++];
+                        await Task.Delay(delay);
+                        if (seq == _seq && !_closing) Search();
+                        return;
+                    }
+                    _retry = 0;
+                    var secondary = hits.Select(h => new QuickHit(HitKind.File, h.Name, h.Folder, h.FullPath))
+                        .Where(h => WinSearch.AllowedFile(h.Target, roots) && StartSearch.ShowAsFile(h.Target, new string[0]));
+                    files = StartSearch.AppendSecondary(files, secondary, 8);
                 }
-                _retry = 0;
-                files = hits.Select(h => new QuickHit(HitKind.File, h.Name, h.Folder, h.FullPath))
-                    .Where(h => WinSearch.AllowedFile(h.Target, roots)).Take(8).ToList();
             }
-            else files = await WindowsSearch.FilesAsync(q, 8);
-            if (seq != _seq || files.Count == 0) return;
+            if (seq != _seq || (files.Count == 0 && !addedApps)) return;
             Show(WinSearch.Merge(apps, settings, files), null);
             if (noApp != null) _status.Text = noApp;
         }
@@ -469,7 +483,9 @@ namespace KutiDock.Tiles
                 }
             }
             catch (Exception) { }
-            // Başlat menüsü kısayolları (kullanıcı ve ortak): Uygulamalar klasörü okunamazsa da uygulamalar bulunur
+            // 1.7.0: Başlat'ın uygulama listesi shell:AppsFolder'dır (Get-StartApps ile aynı). Başlat menüsü kısayolları (Yardım, Readme,
+            // Kaldır…) Başlat'ın uygulama sonuçlarında yoktu ama dock'ta çıkıyordu; yalnızca AppsFolder okunamazsa yedek olarak kullanılır.
+            if (list.Count == 0)
             foreach (var root in new[] { Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu), Environment.GetFolderPath(Environment.SpecialFolder.StartMenu) })
             {
                 try
@@ -485,7 +501,7 @@ namespace KutiDock.Tiles
                 catch (Exception) { }
             }
             _appsAt = DateTime.Now;
-            return _apps = list;
+            return _apps = StartSearch.DistinctApps(list);
         }
 
         public static IEnumerable<QuickHit> Apps(string q, int take) =>
@@ -494,10 +510,15 @@ namespace KutiDock.Tiles
         static object Call(object o, string name, params object[] args) => o.GetType().InvokeMember(name, System.Reflection.BindingFlags.InvokeMethod, null, o, args);
         static object Get(object o, string name) => o.GetType().InvokeMember(name, System.Reflection.BindingFlags.GetProperty, null, o, null);
 
-        public static IEnumerable<QuickHit> Settings(string q, int take) =>
-            WinSearch.Rank(WinSearch.SettingsPages.Select(p => (p.Name, Detail: "Ayarlar", Target: p.Uri))
-                    .Concat(WinSearch.ControlPanelItems.Select(c => (c.Name, Detail: "Denetim Masası", c.Target))), p => p.Name, q, take)
-                .Select(p => new QuickHit(HitKind.Setting, p.Name, p.Detail, p.Target));
+        /// <summary>1.7.0: Ayarlar: tüm belgelenmiş ms-settings sayfaları (ad + eş anlamlı sözcükler), ardından Denetim Masası öğeleri.</summary>
+        public static IEnumerable<QuickHit> Settings(string q, int take)
+        {
+            var list = SettingsCatalog.Find(q, take).Select(e => new QuickHit(HitKind.Setting, e.Name, "Ayarlar", e.Uri)).ToList();
+            if (list.Count < take)
+                list.AddRange(WinSearch.Rank(WinSearch.ControlPanelItems, c => c.Name, q, take - list.Count)
+                    .Select(c => new QuickHit(HitKind.Setting, c.Name, "Denetim Masası", c.Target)));
+            return list;
+        }
 
         [DllImport("shell32.dll")] static extern int SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid id, uint flags, IntPtr token, out IntPtr path);
 
@@ -516,26 +537,49 @@ namespace KutiDock.Tiles
                 .Where(r => !string.IsNullOrEmpty(r)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
 
-        /// <summary>Windows Search dizininden dosya adları (OLE DB, Search.CollatorDSO). Dizin hizmeti yoksa boş.</summary>
+        /// <summary>Sabit sürücü kökleri (C:\, D:\ …); Everything'in ikincil sonuçları program/sistem klasörleri dışında her yerden gelir.</summary>
+        public static List<string> FixedDriveRoots()
+        {
+            try { return System.IO.DriveInfo.GetDrives().Where(d => d.DriveType == System.IO.DriveType.Fixed).Select(d => d.Name).ToList(); }
+            catch (Exception) { return new List<string> { @"C:\" }; }
+        }
+
+        static readonly string[] StartMenuRoots =
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu), Environment.GetFolderPath(Environment.SpecialFolder.StartMenu),
+        };
+
+        /// <summary>
+        /// 1.7.0: Başlat'la aynı dosya/belge/klasör sonuçları: Windows Search dizini, kullanıcının yazdığı sorgu Windows'un kendi
+        /// ISearchQueryHelper'ıyla SQL'e çevrilir (kullanıcı klasörleriyle sınır ve "ad içinde geçsin" LIKE'ı kalktı), sıralama Rank.
+        /// COM okunamazsa eski ad-LIKE sorgusuna düşer (sınırsız). Dizin hizmeti yoksa boş.
+        /// </summary>
         public static Task<List<QuickHit>> FilesAsync(string q, int take) => Task.Run(() =>
         {
             var list = new List<QuickHit>();
-            try
+            List<(string Path, string Name)> rows;
+            try { rows = WindowsIndex.Files(q, take * 6); }
+            catch (Exception)
             {
-                using var c = new System.Data.OleDb.OleDbConnection("Provider=Search.CollatorDSO;Extended Properties='Application=Windows';");
-                c.Open();
-                var roots = UserRoots();
-                using var cmd = new System.Data.OleDb.OleDbCommand(WinSearch.IndexSql(q, take * 4, roots), c);
-                using var r = cmd.ExecuteReader();
-                while (r.Read())
+                rows = new List<(string, string)>();
+                try
                 {
-                    var path = r.IsDBNull(0) ? null : r.GetValue(0) as string;
-                    if (string.IsNullOrEmpty(path) || !WinSearch.AllowedFile(path, roots)) continue;
-                    if (list.Count >= take) break;
-                    list.Add(new QuickHit(HitKind.File, System.IO.Path.GetFileName(path), System.IO.Path.GetDirectoryName(path) ?? "", path));
+                    using var c = new System.Data.OleDb.OleDbConnection("Provider=Search.CollatorDSO;Extended Properties='Application=Windows';");
+                    c.Open();
+                    using var cmd = new System.Data.OleDb.OleDbCommand(WinSearch.IndexSql(q, take * 6, null), c);
+                    using var r = cmd.ExecuteReader();
+                    while (r.Read()) if (!r.IsDBNull(0) && r.GetValue(0) is string p) rows.Add((p, System.IO.Path.GetFileName(p)));
                 }
+                catch (Exception) { }
             }
-            catch (Exception) { }
+            foreach (var (path, name) in rows)
+            {
+                if (!StartSearch.ShowAsFile(path, StartMenuRoots)) continue;
+                // 1.6.28: masaüstündeki/başka klasördeki kısayol ve exe Başlat'ta "Uygulama" olarak çıkar ("DeepSeek Ajan.lnk" → DeepSeek Ajan)
+                if (StartSearch.IsAppFile(path)) list.Add(new QuickHit(HitKind.App, StartSearch.AppDisplayName(name), "Uygulama", path));
+                else list.Add(new QuickHit(HitKind.File, name, System.IO.Path.GetDirectoryName(path) ?? "", path));
+                if (list.Count >= take) break;
+            }
             return list;
         });
 

@@ -38,6 +38,8 @@ internal sealed class MenuBarWindow : Window
     readonly Border _status;
     readonly TextBlock _wifi, _wifiBack, _volume, _battery;
     readonly Border _clock;
+    readonly Border _taskView, _control, _lang;
+    readonly TextBlock _langText;
     readonly TextBlock _clockText;
     readonly List<TextBlock> _texts = [];
     readonly List<Shape> _shapes = [];
@@ -108,6 +110,28 @@ internal sealed class MenuBarWindow : Window
         statusRow.Children.Add(_battery);
         _status = Clickable(statusRow, 8);
         _status.MouseLeftButtonUp += (_, _) => ShellFlyouts.QuickSettings();
+        // 1.7.0: tekerlek = ses, orta tık = sessiz (görev çubuğundaki ses simgesi gibi)
+        _status.MouseWheel += (_, e) =>
+        {
+            if (AudioControl.Nudge(e.Delta) is { } v) _status.ToolTip = Loc.T("Volume: {0}%", (int)Math.Round(v * 100));
+            e.Handled = true;
+        };
+        _status.MouseDown += (_, e) => { if (e.ChangedButton == System.Windows.Input.MouseButton.Middle) { AudioControl.ToggleMute(); e.Handled = true; } };
+
+        // 1.7.0: görev çubuğu özellikleri: Görev Görünümü (sağ tık: pencere listesi), dil, Denetim Merkezi
+        _taskView = Clickable(Glyph("\uE7C4"), 8);
+        _taskView.ToolTip = "Görev Görünümü (sağ tık: açık pencereler)";
+        _taskView.MouseLeftButtonUp += (_, _) => TaskbarFeatures.TaskView();
+        _taskView.MouseRightButtonUp += (_, _) => OpenWindowsMenu.Show(_taskView);
+        _langText = Text("", 12, FontWeights.SemiBold);
+        _langText.VerticalAlignment = VerticalAlignment.Center;
+        _lang = Clickable(_langText, 6);
+        _lang.Visibility = Visibility.Collapsed;
+        _lang.ToolTip = "Giriş dili (tıkla: değiştir, Win+Boşluk)";
+        _lang.MouseLeftButtonUp += (_, _) => TaskbarFeatures.NextInputLanguage();
+        _control = Clickable(Glyph("\uE713"), 8);
+        _control.ToolTip = "Denetim Merkezi";
+        _control.MouseLeftButtonUp += (_, _) => OpenControlPanel();
 
         _clockText = Text("", 13, FontWeights.Normal);
         _clockText.VerticalAlignment = VerticalAlignment.Center;
@@ -125,7 +149,10 @@ internal sealed class MenuBarWindow : Window
             Margin = new Thickness(0, 0, 8, 0),
         };
         if (_tray is not null) right.Children.Add(_tray);
+        right.Children.Add(_taskView);
+        right.Children.Add(_lang);
         right.Children.Add(_status);
+        right.Children.Add(_control);
         right.Children.Add(_clock);
 
         _root.Children.Add(left);
@@ -280,7 +307,16 @@ internal sealed class MenuBarWindow : Window
         string cls = fg != IntPtr.Zero ? GetClassName(fg) : "";
         bool desktop = cls is "Progman" or "WorkerW";
         bool single = GetSystemMetrics(SM_CMONITORS) <= 1;
-        SetFullscreen(KutiDock.Core.MenuBarFullscreen.Hides(_explorerFullscreen, single, Covers(fg, cls, monitor), desktop));
+        // 1.7.0: ön plan penceresine ek olarak bu monitörde Z sırasında tam ekran bir pencere (oyun) var mı: oyun ana ekranda
+        // açıkken ikinci ekranda başka uygulamaya geçilse de çubuk oyunun üstünde belirmez.
+        bool scan = false;
+        var info = new MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>() };
+        if (monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info))
+        {
+            var m = info.rcMonitor;
+            try { scan = ZOrderScan.Covered(new KutiDock.Core.Box(m.Left, m.Top, m.Right, m.Bottom)); } catch (Exception ex) { Log.Error(ex, "Fullscreen scan"); }
+        }
+        SetFullscreen(KutiDock.Core.FullscreenDecision.Hides(Covers(fg, cls, monitor), scan, _explorerFullscreen, single, desktop));
     }
 
     /// <summary>Ön plan penceresi bu monitörü tamamen kaplıyor mu (çerçevesiz/özel tam ekran; başlıklı büyütülmüş pencere değil).</summary>
@@ -318,6 +354,21 @@ internal sealed class MenuBarWindow : Window
     }
 
     // ───────────────────────── Content ─────────────────────────
+
+    /// <summary>Etkin pencerenin giriş dili ("TR", "EN"); tek dil varsa gizlenir.</summary>
+    public void ShowLanguage(string? code, bool multiple)
+    {
+        _langText.Text = code ?? "";
+        _lang.Visibility = code is not null && multiple ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void OpenControlPanel()
+    {
+        var origin = _control.PointToScreen(new Point(0, 0));
+        double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        var rect = new RECT((int)origin.X, (int)origin.Y, (int)(origin.X + _control.ActualWidth * scale), (int)(origin.Y + _control.ActualHeight * scale));
+        ControlPanelWindow.Toggle(rect, scale);
+    }
 
     public void ShowAppName(string name) => _appName.Text = name;
 

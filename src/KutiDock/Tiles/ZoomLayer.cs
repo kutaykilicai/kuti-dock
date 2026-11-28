@@ -20,6 +20,32 @@ namespace KutiDock.Tiles
         IntPtr _hwnd;
         (int X, int Y, int W, int H) _rect;
 
+        /// <summary>1.6.28: son Draw'da katmana gerçekten çizilen simgeler. Dock'taki asıl simge YALNIZCA bunlar için gizlenir (çizilmeyen simge kaybolmaz).</summary>
+        public readonly HashSet<FrameworkElement> Drawn = new();
+
+        /// <summary>
+        /// 1.6.28: katman gerçekten ekranda ve dock penceresinin ÜSTÜNDE mi. Dock (aynı en üst bantta) sonradan öne alınırsa
+        /// (gizlenip yeniden gösterilme, Gezgin yeniden başlaması, başka bir en üst pencere) katman altında kalır; asıl simgeler
+        /// gizli olduğu için simgeler "kaybolurdu". Altındaysa yeniden öne alınır; yine olmazsa false döner.
+        /// </summary>
+        public bool EnsureAbove(IntPtr dock)
+        {
+            if (_hwnd == IntPtr.Zero || !Native.IsWindowVisible(_hwnd)) return false;
+            if (dock == IntPtr.Zero) return true;
+            if (!Below(dock)) return true;
+            Native.SetWindowPos(_hwnd, new IntPtr(-1) /*HWND_TOPMOST*/, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+            return !Below(dock);
+        }
+
+        /// <summary>Katmanın üstündeki pencereler arasında <paramref name="dock"/> var mı (Z sırasında yukarı doğru yürür).</summary>
+        bool Below(IntPtr dock)
+        {
+            var h = Native.GetWindow(_hwnd, Native.GW_HWNDPREV);
+            for (int i = 0; h != IntPtr.Zero && i < 2000; i++, h = Native.GetWindow(h, Native.GW_HWNDPREV))
+                if (h == dock) return true;
+            return false;
+        }
+
         public ZoomLayer()
         {
             WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent;
@@ -41,8 +67,9 @@ namespace KutiDock.Tiles
         }
 
         /// <summary>Simgeleri büyümüş hâlleriyle çizer. <paramref name="pad"/>: şeridin çevresinde ayrılan boşluk (şerit DIP'i).</summary>
-        public bool Draw(FrameworkElement strip, IReadOnlyList<Item> items, double pad)
+        public bool Draw(FrameworkElement strip, IReadOnlyList<Item> items, double pad, IntPtr dock = default)
         {
+            Drawn.Clear();
             try
             {
                 if (!strip.IsVisible || PresentationSource.FromVisual(strip) == null) return false;
@@ -84,19 +111,20 @@ namespace KutiDock.Tiles
                     double cw = _rect.W / Math.Max(0.1, VisualTreeHelper.GetDpi(this).DpiScaleX), ch = _rect.H / Math.Max(0.1, VisualTreeHelper.GetDpi(this).DpiScaleY);
                     Canvas.SetLeft(img, Math.Clamp(p0.X + it.OriginX * (rw - sw) + it.LiftX * f, 0, Math.Max(0, cw - sw)));
                     Canvas.SetTop(img, Math.Clamp(p0.Y + it.OriginY * (rh - sh) + it.LiftY * f, 0, Math.Max(0, ch - sh)));
-                    keep.Add(h);
+                    keep.Add(h); Drawn.Add(h);
                 }
                 foreach (var gone in new List<FrameworkElement>(_images.Keys))
                     if (!keep.Contains(gone)) { _canvas.Children.Remove(_images[gone]); _images.Remove(gone); }
+                if (!EnsureAbove(dock)) { Drawn.Clear(); return false; }
                 return true;
             }
-            catch (Exception) { return false; }
+            catch (Exception) { Drawn.Clear(); return false; }
         }
 
         public void Clear()
         {
             if (IsVisible) Hide();
-            _canvas.Children.Clear(); _images.Clear(); _rect = default;
+            Drawn.Clear(); _canvas.Children.Clear(); _images.Clear(); _rect = default;
         }
     }
 }

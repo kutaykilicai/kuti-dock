@@ -11,7 +11,8 @@ namespace KutiDock
         public const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
         public const int WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x08000000, WS_EX_APPWINDOW = 0x40000;
         public const int SW_RESTORE = 9, SW_MINIMIZE = 6, SW_SHOW = 5;
-        public const uint GW_OWNER = 4;
+        public const uint GW_OWNER = 4, GW_HWNDPREV = 3;
+        public const uint SWP_NOMOVE = 0x2;
         public const int DWMWA_CLOAKED = 14;
         public const uint WM_CLOSE = 0x0010;
 
@@ -255,6 +256,14 @@ namespace KutiDock
 
         /// <summary>1.6.8: ön plandaki pencere verilen monitörü tam ekran kaplıyor mu (dock fareyi takip ederken monitör başına).</summary>
         public static bool ForegroundIsFullscreenOn(IntPtr monitor)
+        {
+            if (ForegroundOnlyIsFullscreenOn(monitor)) return true;
+            // 1.7.0: ön planda olmasa da bu monitörde Z sırasında tam ekran pencere (oyun) varsa (ikinci ekranda başka uygulama öndeyken)
+            try { return MonitorBox(monitor, out var mon, out _) && KutiDock.Mac.Core.ZOrderScan.Covered(mon); }
+            catch (Exception) { return false; }
+        }
+
+        static bool ForegroundOnlyIsFullscreenOn(IntPtr monitor)
         {
             IntPtr fg = GetForegroundWindow();
             if (fg == IntPtr.Zero || monitor == IntPtr.Zero) return false;

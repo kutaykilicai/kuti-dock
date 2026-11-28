@@ -68,6 +68,9 @@ namespace KutiDock.Tiles
             LaunchGenie.Start();
             MouseMove += (_, _) => Loop(true);
             MouseLeave += (_, _) => Loop(true);
+            _guard.Tick += (_, _) => { try { Guard(); } catch (Exception) { } };
+            Loaded += (_, _) => _guard.Start();
+            Unloaded += (_, _) => { _guard.Stop(); try { ResetZoom(); } catch (Exception) { } };
         }
 
         void Loop(bool on)
@@ -81,6 +84,42 @@ namespace KutiDock.Tiles
         /// <summary>Her karede: imlece uzaklığa göre kosinüs büyütmesi (yumuşak yaklaşma) ve sıçrama yüksekliği.</summary>
         void Frame(object sender, EventArgs e)
         {
+            try { FrameCore(); _lastFrameAt = _clock.Elapsed.TotalSeconds; }
+            catch (Exception ex)
+            {
+                // 1.6.28: kare hesabı patlarsa asıl simgeler gizli (Opacity 0) kalıp "kaybolmasın": her şey sıfırlanır, bir sonraki kare yeniden dener
+                try { ResetZoom(); } catch (Exception) { }
+                DiagLog("büyütme karesi hata verdi, simgeler geri yüklendi: " + ex.GetType().Name + " " + ex.Message);
+            }
+        }
+
+        double _lastFrameAt; int _healCount;
+        readonly System.Windows.Threading.DispatcherTimer _guard = new() { Interval = TimeSpan.FromMilliseconds(1000) };
+
+        static void DiagLog(string msg)
+        {
+            try { RotatingLog.Append(Path.Combine(Services.DataDir, "hata.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} Dock simgeleri: {msg}\n"); } catch (Exception) { }
+        }
+
+        /// <summary>
+        /// 1.6.28: savunmacı toparlanma. Büyütme sırasında asıl simgeler gizlenir (Opacity 0) ve ayrı bir pencere çizer; o pencere
+        /// görünmez/altta kalır ya da kare döngüsü durursa simgeler dock'ta kaybolmuş görünürdü. Her saniye: gizli simge var ve
+        /// (döngü durmuş ya da katman görünür+üstte değil) ise hepsi geri getirilir.
+        /// </summary>
+        void Guard()
+        {
+            bool hidden = false;
+            foreach (var sl in _slots) if (sl.Img.Opacity < 1) { hidden = true; break; }
+            if (!hidden) return;
+            bool loopDead = !_looping || _clock.Elapsed.TotalSeconds - _lastFrameAt > 0.75;
+            bool layerBad = _zoom == null || !_zoom.IsVisible || !_zoom.EnsureAbove(_self());
+            if (!loopDead && !layerBad) return;
+            ResetZoom();
+            if (_healCount++ < 20) DiagLog($"gizli kalmış simgeler geri getirildi (döngü durmuş={loopDead}, katman görünmez/altta={layerBad})");
+        }
+
+        void FrameCore()
+        {
             double now = _clock.Elapsed.TotalSeconds, dt = Math.Clamp(now - _last, 0, 0.1); _last = now;
             bool vertical = DockLayout.Vertical(S.Settings.Edge);
             var edge = S.Settings.Edge;
@@ -92,6 +131,7 @@ namespace KutiDock.Tiles
             bool busy = over;
             var (ox, oy) = DockLayout.ZoomOrigin(edge);
             var draw = new List<ZoomLayer.Item>();
+            var drawSlots = new List<Slot>(); // 1.6.28: draw[i] ↔ drawSlots[i] (yüklenmemiş simgeler atlandığı için _slots ile aynı sırada değildi)
             foreach (var sl in _slots)
             {
                 if (!sl.Outer.IsLoaded) continue;
@@ -101,9 +141,11 @@ namespace KutiDock.Tiles
                 {
                     var c = sl.Outer.TranslatePoint(new Point(sl.Outer.ActualWidth / 2, sl.Outer.ActualHeight / 2), _panel); // yerleşim konumu: büyütmeden etkilenmez
                     target = Magnify.Scale(vertical ? m.Y - c.Y : m.X - c.X, icon, max, 1);
+                    if (double.IsNaN(target) || double.IsInfinity(target)) target = 1;
                 }
                 // 1.6.5: yay (Apple): imleç hızla gezinse de hız korunur, büyütme kopmadan yeni hedefe akar
                 (sl.Cur, sl.Vel) = Spring.Step(sl.Cur, sl.Vel, target, dt, target > sl.Cur ? AppleMotion.MagnifyGrow : AppleMotion.MagnifyShrink);
+                if (double.IsNaN(sl.Cur) || double.IsInfinity(sl.Cur) || double.IsNaN(sl.Vel) || double.IsInfinity(sl.Vel)) { sl.Cur = 1; sl.Vel = 0; } // 1.6.28: NaN ölçek simgeyi görünmez yapar
                 if (sl.Cur < 1) { sl.Cur = 1; sl.Vel = Math.Max(0, sl.Vel); }
                 if (Spring.Settled(sl.Cur, sl.Vel, target)) { sl.Cur = target; sl.Vel = 0; }
                 if (sl.Cur != 1) busy = true;
@@ -112,23 +154,30 @@ namespace KutiDock.Tiles
                 double lx = edge == DockEdge.Sol ? lift : edge == DockEdge.Sag ? -lift : 0;
                 double ly = edge == DockEdge.Alt ? -lift : edge == DockEdge.Ust ? lift : 0;
                 draw.Add(new ZoomLayer.Item(sl.Img, sl.Img.Source, sl.Cur, lx, ly, ox, oy));
+                drawSlots.Add(sl);
             }
             // Büyüyen ya da zıplayan simge varken hepsi katmanda çizilir; katman kullanılamazsa eski yol (dock içinde dönüşüm).
             bool lifted = draw.Exists(d => d.Scale > 1.0005 || d.LiftX != 0 || d.LiftY != 0);
-            bool drawn = lifted && layerOk && (_zoom ??= new ZoomLayer()).Draw(this, draw, 46 * K);
+            bool drawn = lifted && layerOk && (_zoom ??= new ZoomLayer()).Draw(this, draw, 46 * K, _self());
             if (ZoomLayerPolicy.KeepLayer(lifted, layerOk, drawn))
             {
-                foreach (var sl in _slots) { sl.Img.Opacity = 0; sl.Scale.ScaleX = sl.Scale.ScaleY = 1; sl.Lift.X = sl.Lift.Y = 0; }
+                // 1.6.28: asıl simge YALNIZCA katmanda gerçekten çizildiyse gizlenir; çizilmeyen (yüklenmemiş, görünmez) simge dock'ta kalır
+                foreach (var sl in _slots)
+                {
+                    bool inLayer = _zoom.Drawn.Contains(sl.Img);
+                    sl.Img.Opacity = inLayer ? 0 : 1; sl.Scale.ScaleX = sl.Scale.ScaleY = 1; sl.Lift.X = sl.Lift.Y = 0;
+                }
             }
             else
             {
                 _zoom?.Clear(); // 1.6.27: çizilmeyen karede eski büyümüş resim ekranda kalmaz (dock gizlenince takılı kalıyordu)
-                for (int i = 0; i < _slots.Count && i < draw.Count; i++)
+                for (int i = 0; i < drawSlots.Count; i++)
                 {
-                    var sl = _slots[i]; sl.Img.Opacity = 1;
+                    var sl = drawSlots[i]; sl.Img.Opacity = 1;
                     sl.Scale.ScaleX = sl.Scale.ScaleY = lifted ? sl.Cur : 1;
                     sl.Lift.X = lifted ? draw[i].LiftX : 0; sl.Lift.Y = lifted ? draw[i].LiftY : 0;
                 }
+                foreach (var sl in _slots) if (!drawSlots.Contains(sl)) sl.Img.Opacity = 1;
             }
             if (!busy) { _zoom?.Clear(); foreach (var sl in _slots) sl.Img.Opacity = 1; Loop(false); }
         }
@@ -518,6 +567,18 @@ namespace KutiDock.Tiles
         }
 
         /// <summary>Sağ tık: pencere listesi, yeni pencere, kapat.</summary>
+        /// <summary>Simgenin dosyası: çalışıyorsa sürecin exe'si, değilse sabitlemenin hedefi (dosya olarak varsa).</summary>
+        static string RevealPath(AppItem it)
+        {
+            foreach (var h in it.Windows)
+            {
+                Native.GetWindowThreadProcessId(h, out uint pid);
+                var path = Native.ProcessPath(pid);
+                if (!string.IsNullOrEmpty(path) && File.Exists(path)) return path;
+            }
+            return !string.IsNullOrEmpty(it.Launch) && (File.Exists(it.Launch) || Directory.Exists(it.Launch)) ? it.Launch : null;
+        }
+
         void Menu(AppItem it, FrameworkElement target)
         {
             var m = new ContextMenu(); OutsideCloser.Attach(m, S.Settings.Edge);
@@ -542,6 +603,25 @@ namespace KutiDock.Tiles
                 var c = new MenuItem { Header = it.Windows.Count > 1 ? "Tüm pencereleri kapat" : "Pencereyi kapat" };
                 c.Click += (_, _) => { foreach (var h in it.Windows) Native.PostMessage(h, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero); };
                 m.Items.Add(c);
+            }
+            // 1.7.0: Dosya konumu ve Hakkında (çubuğun uygulama menüsündekiyle aynı çalışan kod: KutiDock.Mac MenuCommands)
+            var where = RevealPath(it);
+            if (where != null || it.Windows.Count > 0)
+            {
+                if (m.Items.Count > 0 && m.Items[^1] is not Separator) m.Items.Add(new Separator());
+                if (where != null)
+                {
+                    var loc = new MenuItem { Header = "Dosya konumunu göster" };
+                    loc.Click += (_, _) => KutiDock.Mac.Core.MenuCommands.Reveal(where);
+                    m.Items.Add(loc);
+                }
+                if (it.Windows.Count > 0)
+                {
+                    var about = new MenuItem { Header = it.Name + " hakkında…" };
+                    var first = it.Windows[0]; var nm = it.Name;
+                    about.Click += (_, _) => KutiDock.Mac.UI.AboutWindow.Show(KutiDock.Mac.Core.MenuCommands.About(first, nm));
+                    m.Items.Add(about);
+                }
             }
             // 1.6.24: kullanıcının kendi sabitlemesi
             if (it.Pinned || it.Launch != null)

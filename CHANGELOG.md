@@ -1,5 +1,39 @@
 # Değişiklik günlüğü
 
+## 1.7.0 (2026-11-28)
+- **Dock araması Başlat'ta çıkan şeyleri bulmuyordu (örnek: "deepseek ajan"):** kök neden, dizin sonuçlarında yol olarak `System.ItemPathDisplay`
+  kullanılmasıydı. Türkçe Windows'ta bu yerelleştirilmiş görünüm adıdır (`C:\Kullanıcılar\Kutay\Masaüstü\DeepSeek Ajan.lnk`); diskte
+  öyle bir yol yok, "yalnızca kullanıcı klasörleri" süzgeci hepsini eliyordu (dosya araması Türkçe Windows'ta hiç çalışmıyordu) ve açılamazdı.
+  Artık gerçek yol `System.ItemUrl`'den (`file:C:/Users/Kutay/Desktop/…`) alınır. Masaüstündeki/başka klasördeki kısayol ve exe Başlat'taki
+  gibi **Uygulama** olarak, uygulamaların arasında çıkar ("DeepSeek Ajan.lnk" → DeepSeek Ajan; aynı adlı uygulama yinelenmez).
+  Eşleşme Türkçe karaktersiz yazımı da bulur ("gorev" → Görev Yöneticisi, "isik" → Işık), çok sözcüklü sorguda sözcük sırası önemsizdir.
+- **Tıklarken simgelerin kaybolması:** büyütme sırasında dock'taki asıl simgeler gizlenir (Opacity 0), ayrı bir şeffaf pencere (ZoomLayer) onları
+  çizer. Bu pencere dock'un altında kalırsa (dock gizlenip yeniden gösterilince, Gezgin yeniden başlayınca, başka en üst pencere olunca),
+  ya da çizim/kare döngüsü bir yerde patlarsa simgeler hem dock'ta hem katmanda görünmez kalıyordu. Düzeltme: katman her karede gerçekten
+  görünür ve dock'un üstünde mi denir (altındaysa öne alınır), asıl simge YALNIZCA katmanda gerçekten çizildiyse gizlenir, yüklenmemiş
+  simgeler dock'ta kalır; kare hata verirse ya da döngü durup simge gizli kalırsa saniyelik bekçi hepsini geri getirir ve `hata.log`a "Dock simgeleri:" yazar;
+  NaN ölçek (simgeyi görünmez yapar) engellendi; çizim ↔ simge eşlemesindeki kayma düzeltildi.
+- **Tam ekran oyun (Marvel Rivals, Alt+Enter):** üst çubuk ve dock yalnızca "ön plandaki pencere tam ekran mı" diye bakıyordu; oyun
+  tam ekranken ikinci monitörde bir pencere ön plandaysa ya da Alt+Enter sonrası ön plan bir an değişince çubuk oyunun üstüne
+  biniyordu. Artık her saniye (gizliyken 1,5 sn) pencere Z sırası taranır: monitörü kaplayan gerçek tam ekran bir pencere (başlıklı
+  büyütülmüş normal pencere sayılmaz) en üstteki anlamlı pencereyse çubuk ve dock o monitörde gizlenir; Alt+Enter ile
+  pencereli kipe geçince (başlıklı, küçük) kendiliğinden geri gelir. Oyuna dokunulmaz: yalnızca pencere dikdörtgeni, stil ve Z sırası okunur.
+- **Sağ tık menüleri:** "Hakkında…" uygulamanın adı, sürümü, yayıncısı, açıklaması ve konumunu gösteren bir kart açar (12 px köşe, #0A84FF
+  vurgu); "Dosya konumunu göster" Gezgin'de dosyayı seçili açar (SHOpenFolderAndSelectItems). Konum okunamıyorsa (yönetici/Mağaza
+  uygulaması) neden yazılır. Klasik dock'taki simge menüsüne de "Dosya konumunu göster" ve "… hakkında…" eklendi.
+- **Kes / Kopyala / Yapıştır / Geri al / Tümünü seç:** menü tıklanınca hedef pencere önce gerçekten öne alınıp ön plan olması beklenir
+  (600 ms'ye kadar), kısayol tuşları modifiye tuşlar önce olacak biçimde aralıklı gönderilir; metin kutularında doğrudan WM_CUT/COPY/PASTE
+  iletilir. Büyük pencerelerde menü kapanırken odak başka yerde kalıp tuşlar boşa gidiyordu.
+- **Görev çubuğundan taşınan özellikler (çubuğun sağında):** Görev Görünümü düğmesi (sağ tık: açık pencereler, uygulamaya göre);
+  giriş dili göstergesi (TR/EN, tıkla: değiştir, yalnızca birden çok dil varsa); ses simgesinde tekerlekle ses ve orta tıkla sessiz;
+  yeni "Denetim Merkezi" yan paneli: Görev Görünümü, Masaüstünü göster, Bildirimler, Hızlı ayarlar, Widget'lar, Ara, Ekran alıntısı,
+  Windows Ayarları, ses kaydırıcısı ve açık pencereler listesi.
+- **Arama Başlat ile aynı kaynaklardan:** dosya/belge/klasör sonuçları artık Windows Search dizininden, Başlat'ın kendi sorgu çeviricisiyle
+  (ISearchQueryHelper) ve Rank sırasıyla geliyor (eskiden yalnızca dört kullanıcı klasörü ve ad içinde LIKE vardı); uygulamalar Başlat'ın
+  uygulama listesi (shell:AppsFolder); Başlat menüsü kısayolları (Yardım, Kaldır…) artık uygulama diye çıkmıyor; Ayarlar için ~85
+  ms-settings sayfası ad ve eş anlamlı sözcükle aranır. Everything açıksa dizinde olmayan dosyalar sonuçların ardına ikincil kaynak olarak eklenir.
+- Kendi kendine testler: `--tam-ekran-testi`, `--arama-testi [sorgular]`, `--menu-testi` (çıktı %TEMP%\kutidock-*.txt).
+
 ## 1.6.27 (2026-11-27)
 - Dock kenarda saklanırken bazen simgeler ekranda takılı kalıyordu. Büyüyen simgeler dock'un üstünde ayrı, en üstte duran
   şeffaf bir pencereye (büyütme katmanı) çiziliyordu; bu katman dock ile birlikte kaymıyor/solmuyordu, dock gizlenince de
