@@ -1,5 +1,12 @@
 # Değişiklik günlüğü
 
+## 1.7.4 (2026-12-01)
+- **"Cam" stili için gerçek Apple Liquid Glass (`LiquidGlass` / `LensMap` / `GlassBackdrop`):**
+  - **Yöntem:** 1.7.3'teki Windows akrilik + düz gri kaplama/gren/çizgi katmanları kaldırıldı. Arka plan iş parçacığı (`CaptureSchedule`: gizliyken uykuda `-1`, kayarken `33 ms`, son 2 sn değişimde `66 ms`, durağan masaüstünde `250 ms`) kendi pencerelerimizi `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` ile geçici olarak gizleyip `DwmFlush` + `BitBlt` (`SRCCOPY`, `CAPTUREBLT` yok) ile plaka arkasını (`2*blur+2` px payla) yakalar ve hemen geri açar. Sağlama toplamı (`Checksum`) değişmediyse işleme ve `WritePixels` atlanır.
+  - **Optik ve haplar:** DPI ölçekli hafif kutu bulanıklığı (`BoxBlurBgra`, 100% DPI'de 2 geçiş r=2 px), `ContinuousCorner` sürekli köşe SDF'siyle içe doğru kavisli mercek kırılması (`bezel=0.42*h`, `strength=0.55`), kenar kromatik dağılması (`±%10`), `1.45×` doygunluk artışı, uyarlanabilir sis/karartma (`haze_dark=0.07`, `dim_bright=0.22`) ve üst-sol ışık yönlü ince kenar parlaması uygulanır; çıktı `WriteableBitmap` (`Pbgra32`) olarak `SmoothPlate.Background` üzerine yazılır. Widget kartları plaka sonucunun üzerinden kendi küçük mercek haplarıyla (`bezel=0.30*h`, `strength=0.35`) işlenir; Cam stilinde uygulama simgeleri gri kart olmadan doğrudan cam üstünde durur ve üzerine gelindiğinde `#14FFFFFF` vurgu alır.
+  - **Ekran görüntüsü ödünleşimi:** Yakalama sırasındaki ~16 ms'lik hariç tutma aralığında kullanıcının aldığı sistem ekran görüntüleri dock'u geçici olarak içermeyebilir.
+  - **Yedek kip:** Sistem saydamlığı kapalıysa (`EnableTransparency = 0`) ya da `SetWindowDisplayAffinity` başarısız olursa kaplamasız `#D91C1C1E` (koyu) / `#D9F2F2F7` (açık) dolguya geçilir (saydamlık kapalıyken accent kapalı, yalnızca yakalama başarısızsa `0x40101012` akrilik yedek) ve sonuç `hata.log`a yazılır.
+
 ## 1.7.3 (2026-12-01)
 - **"Cam" stili için gerçekçi Apple tarzı akrilik cam malzemesi (`GlassMaterial` / `Theme` / `SmoothPlate` / `Native`):**
   - **Yöntem:** Eski soluk `ACCENT_ENABLE_BLURBEHIND` (3) yerine Windows akrilik bulanıklık (`ACCENT_ENABLE_ACRYLICBLURBEHIND` = 4, `AccentFlags = 2`) ve sistemin açık/koyu kipine (`SystemUsesLightTheme`) göre renk tonlu katmanlar kullanılır; akrilik desteklemeyen eski Windows 10 sürümlerinde klasik bulanıklığa düşülür ve sonuç `hata.log`a tek satır yazılır.

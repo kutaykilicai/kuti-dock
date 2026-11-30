@@ -145,9 +145,51 @@ namespace KutiDock
             try
             {
                 using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-                return KutiDock.Core.GlassMaterial.DarkFromRegistryValue(k?.GetValue("SystemUsesLightTheme"));
+                return KutiDock.Core.LiquidGlass.DarkFromRegistryValue(k?.GetValue("SystemUsesLightTheme"));
             }
             catch (Exception) { return true; }
+        }
+
+        /// <summary>Windows saydamlık efektlerinin açık olup olmadığını okur (EnableTransparency != 0).</summary>
+        public static bool SystemTransparencyEnabled()
+        {
+            try
+            {
+                using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+                return k?.GetValue("EnableTransparency") is not int v || v != 0;
+            }
+            catch (Exception) { return true; }
+        }
+
+        // 1.7.4: Liquid Glass ekran yakalama ve kendi pencerelerimizi yakalamadan hariç tutma
+        public const uint WDA_NONE = 0x00000000, WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+        public const uint SRCCOPY = 0x00CC0020, DIB_RGB_COLORS = 0;
+
+        [DllImport("user32.dll")] public static extern bool GetWindowDisplayAffinity(IntPtr hWnd, out uint dwAffinity);
+        [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+        [DllImport("dwmapi.dll")] public static extern int DwmFlush();
+        [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+        [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+        [DllImport("gdi32.dll")] public static extern bool DeleteDC(IntPtr hdc);
+        [DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr hdc, IntPtr h);
+        [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr ho);
+        [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int cx, int cy, IntPtr hdcSrc, int xSrc, int ySrc, uint rop);
+        [DllImport("gdi32.dll")] public static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BITMAPINFOHEADER
+        {
+            public int biSize, biWidth, biHeight;
+            public short biPlanes, biBitCount;
+            public int biCompression, biSizeImage, biXPelsPerMeter, biYPelsPerMeter, biClrUsed, biClrImportant;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BITMAPINFO
+        {
+            public BITMAPINFOHEADER bmiHeader;
+            public uint bmiColors;
         }
 
         // AppBar (ekranda alan ayırma, görev çubuğu otomatik gizleme)

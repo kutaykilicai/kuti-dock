@@ -356,7 +356,9 @@ namespace KutiDock.Tiles
             {
                 outer = new Border
                 {
-                    Width = 50 * K, Height = 48 * K, CornerRadius = new CornerRadius(16 * K), Background = T.TileBg, BorderBrush = T.TileBorder,
+                    Width = 50 * K, Height = 48 * K, CornerRadius = new CornerRadius(16 * K),
+                    Background = T.Glass ? Brushes.Transparent : T.TileBg,
+                    BorderBrush = T.Glass ? null : T.TileBorder,
                     BorderThickness = new Thickness(1), Child = btn, Tag = item,
                     Margin = DockLayout.Vertical(edge) ? new Thickness(0, 2 * K, 0, 2 * K) : new Thickness(2 * K, 0, 2 * K, 0),
                 };

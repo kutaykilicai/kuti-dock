@@ -189,12 +189,12 @@ namespace KutiDock
         /// Dock belirir/çekilir: tek bir yay ilerlemesi kaymayı ve saydamlığı sürer. Çekilirken imleç geri gelirse
         /// olduğu yerden geri döner (kesilebilir).
         /// </summary>
-        public static void Slide(Window w, FrameworkElement body, KutiDock.Core.DockEdge edge, bool show, Action done = null, double distance = 14)
+        public static void Slide(Window w, FrameworkElement body, KutiDock.Core.DockEdge edge, bool show, Action done = null, double distance = 14, Action tick = null)
         {
             w.BeginAnimation(UIElement.OpacityProperty, null);
             var tt = body.RenderTransform as TranslateTransform ?? new TranslateTransform();
             body.RenderTransform = tt;
-            if (!Enabled) { tt.X = tt.Y = 0; w.Opacity = 1; done?.Invoke(); return; }
+            if (!Enabled) { tt.X = tt.Y = 0; w.Opacity = 1; tick?.Invoke(); done?.Invoke(); return; }
             bool side = edge is KutiDock.Core.DockEdge.Sol or KutiDock.Core.DockEdge.Sag;
             double off = distance * (edge is KutiDock.Core.DockEdge.Alt or KutiDock.Core.DockEdge.Sag ? 1 : -1);
             if (!Runs.TryGetValue(w, out var run))
@@ -207,6 +207,7 @@ namespace KutiDock
                 double o = off * (1 - p);
                 if (side) { tt.X = o; tt.Y = 0; } else { tt.Y = o; tt.X = 0; }
                 w.Opacity = AppleMotion.SlideOpacity(p, distance > 20);
+                tick?.Invoke();
             };
             if (show && !w.IsVisible) run.Jump(0);
             run.To(show ? 1 : 0, show ? AppleMotion.DockShow : AppleMotion.DockHide, () => { done?.Invoke(); if (!show) w.Opacity = 1; });
@@ -290,20 +291,18 @@ namespace KutiDock
     /// </summary>
     internal sealed class SmoothPlate : Border
     {
-        public Brush Highlight, Shade, Grain;
         double _w = -1, _h = -1, _r = -1, _t = -1;
-        StreamGeometry _clipGeo, _strokeGeo, _highlightGeo;
-        Brush _penBrush, _hiBrush; double _penThick = -1; Pen _pen, _hiPen;
+        StreamGeometry _clipGeo, _strokeGeo;
+        Brush _penBrush; double _penThick = -1; Pen _pen;
 
         void EnsureGeometry(double w, double h)
         {
             double r = CornerRadius.TopLeft, t = BorderThickness.Left;
-            if (w <= 0 || h <= 0) { _clipGeo = _strokeGeo = _highlightGeo = null; _w = w; _h = h; _r = r; _t = t; return; }
+            if (w <= 0 || h <= 0) { _clipGeo = _strokeGeo = null; _w = w; _h = h; _r = r; _t = t; return; }
             if (w == _w && h == _h && r == _r && t == _t) return;
             _w = w; _h = h; _r = r; _t = t;
             _clipGeo = BuildGeometry(w, h, r, 0);
             _strokeGeo = t > 0 && w > t && h > t ? BuildGeometry(w, h, r, t / 2.0) : null;
-            _highlightGeo = w > 3 && h > 3 ? BuildGeometry(w, h, r, 1.5) : null;
         }
 
         static StreamGeometry BuildGeometry(double w, double h, double r, double inset)
@@ -351,8 +350,6 @@ namespace KutiDock
             EnsureGeometry(w, h);
             if (_clipGeo == null) return;
             if (Background != null) dc.DrawGeometry(Background, null, _clipGeo);
-            if (Shade != null) dc.DrawGeometry(Shade, null, _clipGeo);
-            if (Grain != null) dc.DrawGeometry(Grain, null, _clipGeo);
             double t = BorderThickness.Left;
             if (BorderBrush != null && t > 0 && _strokeGeo != null)
             {
@@ -363,16 +360,6 @@ namespace KutiDock
                     if (_pen.CanFreeze) _pen.Freeze();
                 }
                 dc.DrawGeometry(null, _pen, _strokeGeo);
-            }
-            if (Highlight != null && _highlightGeo != null)
-            {
-                if (!ReferenceEquals(_hiBrush, Highlight))
-                {
-                    _hiBrush = Highlight;
-                    _hiPen = new Pen(Highlight, 1) { LineJoin = PenLineJoin.Round };
-                    if (_hiPen.CanFreeze) _hiPen.Freeze();
-                }
-                dc.DrawGeometry(null, _hiPen, _highlightGeo);
             }
         }
     }
