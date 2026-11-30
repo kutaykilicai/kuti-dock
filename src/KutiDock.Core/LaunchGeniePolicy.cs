@@ -9,7 +9,7 @@ public static class LaunchGeniePolicy
     /// <summary>Başlatmadan sonra ilk pencere bu sürede görünmezse normal açılışa bırakılır.</summary>
     public const int WindowTimeoutMs = 5000;
     /// <summary>Pencere bulunduktan sonra ilk dolu karenin beklenmesi için üst sınır; aşılırsa pencere normal gösterilir.</summary>
-    public const int PaintTimeoutMs = 2000;
+    public const int PaintTimeoutMs = 4000;
     public const int PollMs = 70;
 
     static readonly HashSet<string> Blocked = new(StringComparer.OrdinalIgnoreCase)
@@ -60,11 +60,18 @@ public static class LaunchGeniePolicy
 
     public readonly record struct LaunchPlay(string Key, int ProcessId, DateTime AtUtc);
 
-    public static bool AlreadyPlayed(IEnumerable<LaunchPlay> recent, string key, int processId, DateTime nowUtc)
+    public static bool AlreadyPlayed(IEnumerable<LaunchPlay> recent, string key, int processId, DateTime nowUtc) =>
+        AlreadyPlayed(recent, key, processId, nowUtc, freshLaunch: false);
+
+    /// <summary>
+    /// 1.7.2: dock'tan yeni pencere açılışında (freshLaunch = true) arka planda kalan tarayıcı sürecinin 12 saatlik
+    /// sınırına takılmadan yalnızca 4 sn'lik uygulama beklemesi uygulanır.
+    /// </summary>
+    public static bool AlreadyPlayed(IEnumerable<LaunchPlay> recent, string key, int processId, DateTime nowUtc, bool freshLaunch)
     {
         foreach (var p in recent)
         {
-            if (p.ProcessId == processId && nowUtc - p.AtUtc < TimeSpan.FromMilliseconds(PerProcessMs)) return true;
+            if (!freshLaunch && p.ProcessId == processId && nowUtc - p.AtUtc < TimeSpan.FromMilliseconds(PerProcessMs)) return true;
             if (AppGrouping.SameKey(p.Key, key) && nowUtc - p.AtUtc < TimeSpan.FromMilliseconds(PerAppCooldownMs)) return true;
         }
         return false;
@@ -85,9 +92,19 @@ public static class LaunchGeniePolicy
 /// <summary>Yakalanan karede gerçek içerik var mı: tamamen siyah ya da tek renk (henüz çizilmemiş) kare Genie'ye verilmez.</summary>
 public static class FrameCheck
 {
+    /// <summary>İlk dolu kare beklenirken bu süreden sonra açık/az renkli sayfalar (ör. yeni sekme) da kabul edilir.</summary>
+    public const int LenientAfterMs = 700;
+
+    /// <summary>
+    /// İlk 700 ms'de zengin içerik (≥ 6 renk kovası) aranır; sonrasında tek renk olmayan (≥ 2 renk kovası) kare
+    /// de kabul edilir. Tamamen siyah ya da tek renk kare hiçbir zaman kabul edilmez.
+    /// </summary>
+    public static bool AcceptFrame(uint[] pixels, int width, int height, double elapsedMs) =>
+        HasDetail(pixels, width, height) || (elapsedMs >= LenientAfterMs && HasDetail(pixels, width, height, minColors: 2));
+
     public static bool HasDetail(uint[] pixels, int width, int height, int minColors = 6)
     {
-        if (width <= 0 || height <= 0 || pixels.Length < width * height) return false;
+        if (pixels == null || width <= 0 || height <= 0 || pixels.Length < width * height) return false;
         var seen = new HashSet<uint>();
         const int grid = 24;
         for (int gy = 0; gy < grid; gy++)

@@ -27,7 +27,7 @@ namespace KutiDock.Tiles
 
         // macOS büyütmesi ve açılış sıçraması (Gravitone'dan uyarlandı, MIT; bkz. Core/Motion.cs)
         sealed class Slot { public FrameworkElement Outer; public ScaleTransform Scale; public TranslateTransform Lift; public Image Img; public string Key; public double Cur = 1, Vel;
-            public TranslateTransform Shift; public ScaleTransform Poof; } // 1.6.24: sürükleme aralığı ve kaldırma "puf"u
+            public TranslateTransform Shift, Spread; public ScaleTransform Poof; } // 1.6.24: sürükleme aralığı ve kaldırma "puf"u; 1.7.2: tüm yuvayı kaydıran komşu yayılması
         ZoomLayer _zoom;   // büyüyen simgeler dock'un üstünde buraya çizilir (kesilmez, şerit zıplamaz)
         readonly List<Slot> _slots = new();
         readonly Dictionary<string, Bouncer> _bounce = new();
@@ -54,6 +54,9 @@ namespace KutiDock.Tiles
                 _panel.Orientation = Orientation.Vertical; _panel.HorizontalAlignment = HorizontalAlignment.Center;
                 Height = double.NaN; Width = 50 * K;
             }
+            // 1.7.2: komşu yayılmasının uç yuvaları plaka kenarında kesilmesin diye baştan yer ayrılır (plaka her karede zıplamaz)
+            double r = SpreadReserve();
+            _panel.Margin = DockLayout.Vertical(s.Settings.Edge) ? new Thickness(0, r, 0, r) : new Thickness(r, 0, r, 0);
             // 1.6.4: pencerenin kendi küçültme düğmesinde de Genie (simgeye doğru)
             MinimizeGenie.Target = TargetFor;
             MinimizeGenie.Enabled = () => S.Settings.Animations;
@@ -118,6 +121,10 @@ namespace KutiDock.Tiles
             if (_healCount++ < 20) DiagLog($"gizli kalmış simgeler geri getirildi (döngü durmuş={loopDead}, katman görünmez/altta={layerBad})");
         }
 
+        double SpreadReserve() => S.Settings.Magnification
+            ? DockSpread.Reserve(Magnify.ClassicIcon * K, Magnify.ClassicMax * K, 54 * K, DockSpread.Classic)
+            : 0;
+
         void FrameCore()
         {
             double now = _clock.Elapsed.TotalSeconds, dt = Math.Clamp(now - _last, 0, 0.1); _last = now;
@@ -132,15 +139,21 @@ namespace KutiDock.Tiles
             var (ox, oy) = DockLayout.ZoomOrigin(edge);
             var draw = new List<ZoomLayer.Item>();
             var drawSlots = new List<Slot>(); // 1.6.28: draw[i] ↔ drawSlots[i] (yüklenmemiş simgeler atlandığı için _slots ile aynı sırada değildi)
+            var sizes = new List<double>();
             foreach (var sl in _slots)
             {
                 if (!sl.Outer.IsLoaded) continue;
+                var slotRect = System.Windows.Controls.Primitives.LayoutInformation.GetLayoutSlot(sl.Outer);
+                double slotSize = vertical
+                    ? (slotRect.IsEmpty ? sl.Outer.ActualHeight : slotRect.Height)
+                    : (slotRect.IsEmpty ? sl.Outer.ActualWidth : slotRect.Width);
                 double target = 1;
                 if (!layerOk) { sl.Cur = 1; sl.Vel = 0; }
-                if (over)
+                if (over && !slotRect.IsEmpty)
                 {
-                    var c = sl.Outer.TranslatePoint(new Point(sl.Outer.ActualWidth / 2, sl.Outer.ActualHeight / 2), _panel); // yerleşim konumu: büyütmeden etkilenmez
-                    target = Magnify.Scale(vertical ? m.Y - c.Y : m.X - c.X, icon, max, 1);
+                    // 1.7.2: yayılma dönüşümü (Spread) uzaklık hesabına geri beslenmesin diye yerleşim yuvasının merkezi kullanılır
+                    double cx = slotRect.Left + slotRect.Width / 2, cy = slotRect.Top + slotRect.Height / 2;
+                    target = Magnify.Scale(vertical ? m.Y - cy : m.X - cx, icon, max, 1);
                     if (double.IsNaN(target) || double.IsInfinity(target)) target = 1;
                 }
                 // 1.6.5: yay (Apple): imleç hızla gezinse de hız korunur, büyütme kopmadan yeni hedefe akar
@@ -155,21 +168,22 @@ namespace KutiDock.Tiles
                 double ly = edge == DockEdge.Alt ? -lift : edge == DockEdge.Ust ? lift : 0;
                 draw.Add(new ZoomLayer.Item(sl.Img, sl.Img.Source, sl.Cur, lx, ly, ox, oy));
                 drawSlots.Add(sl);
+                sizes.Add(slotSize);
             }
-            // 1.7.1: macOS komşu yayılması — büyüyen simge yanındakileri iterek yer açar; büyüme iki yana eşit dağıtılır
+            // 1.7.2: macOS komşu yayılması — ofsetler tüm yuvaya (kart + vurgu + nokta + tıklama alanı) uygulanır;
+            // ZoomLayer PointToScreen ile bu dönüşümü kendiliğinden izlediği için LiftX/LiftY yalnızca sıçramada kalır.
             var scales = draw.Select(d => d.Scale).ToArray();
-            var offs = DockSpread.Offsets(scales, Magnify.ClassicPitch * K, DockSpread.Classic);
+            var offs = (!layerOk || Dragging) ? new double[drawSlots.Count] : DockSpread.Offsets(scales, sizes, DockSpread.Classic);
             bool anySpread = false;
-            for (int i = 0; i < draw.Count && i < offs.Length; i++)
+            for (int i = 0; i < drawSlots.Count && i < offs.Length; i++)
             {
-                var d = draw[i];
-                // Yatay dock: LiftX; dikey dock Sol/Sag: LiftY
-                double lx = d.LiftX + (vertical ? 0 : offs[i]);
-                double ly = d.LiftY + (vertical ? offs[i] : 0);
-                draw[i] = new ZoomLayer.Item(d.Host, d.Source, d.Scale, lx, ly, d.OriginX, d.OriginY);
-                if (Math.Abs(offs[i]) > 0.05) { anySpread = true; busy = true; }
+                double off = offs[i];
+                drawSlots[i].Spread.X = vertical ? 0 : off;
+                drawSlots[i].Spread.Y = vertical ? off : 0;
+                if (Math.Abs(off) > 0.05) { anySpread = true; busy = true; }
             }
-            double pad = 46 * K + DockSpread.MaxAbs(offs);
+            foreach (var sl in _slots) if (!drawSlots.Contains(sl)) sl.Spread.X = sl.Spread.Y = 0;
+            double pad = 46 * K + SpreadReserve();
             // Büyüyen, zıplayan ya da yayılan simge varken hepsi katmanda çizilir; katman kullanılamazsa eski yol (dock içinde dönüşüm).
             bool lifted = anySpread || draw.Exists(d => d.Scale > 1.0005 || d.LiftX != 0 || d.LiftY != 0);
             bool drawn = lifted && layerOk && (_zoom ??= new ZoomLayer()).Draw(this, draw, pad, _self());
@@ -193,7 +207,7 @@ namespace KutiDock.Tiles
                 }
                 foreach (var sl in _slots) if (!drawSlots.Contains(sl)) sl.Img.Opacity = 1;
             }
-            if (!busy) { _zoom?.Clear(); foreach (var sl in _slots) sl.Img.Opacity = 1; Loop(false); }
+            if (!busy) { _zoom?.Clear(); foreach (var sl in _slots) { sl.Img.Opacity = 1; sl.Spread.X = sl.Spread.Y = 0; } Loop(false); }
         }
 
         /// <summary>
@@ -207,6 +221,7 @@ namespace KutiDock.Tiles
             {
                 sl.Cur = 1; sl.Vel = 0; sl.Img.Opacity = 1;
                 sl.Scale.ScaleX = sl.Scale.ScaleY = 1; sl.Lift.X = sl.Lift.Y = 0;
+                sl.Spread.X = sl.Spread.Y = 0;
             }
             if (!_bounce.Values.Any(b => b.IsActive)) Loop(false);
         }
@@ -346,9 +361,9 @@ namespace KutiDock.Tiles
                     Margin = DockLayout.Vertical(edge) ? new Thickness(0, 2 * K, 0, 2 * K) : new Thickness(2 * K, 0, 2 * K, 0),
                 };
             }
-            var shift = new TranslateTransform(); var poof = new ScaleTransform(1, 1);
-            outer.RenderTransform = new TransformGroup { Children = { poof, shift } }; outer.RenderTransformOrigin = new Point(0.5, 0.5);
-            _slots.Add(new Slot { Outer = outer, Scale = scale, Lift = lift, Img = img, Key = item.Key, Shift = shift, Poof = poof });
+            var shift = new TranslateTransform(); var poof = new ScaleTransform(1, 1); var spread = new TranslateTransform();
+            outer.RenderTransform = new TransformGroup { Children = { poof, shift, spread } }; outer.RenderTransformOrigin = new Point(0.5, 0.5);
+            _slots.Add(new Slot { Outer = outer, Scale = scale, Lift = lift, Img = img, Key = item.Key, Shift = shift, Poof = poof, Spread = spread });
             // Windows 11 gibi: üzerinde biraz bekleyince açık pencerelerin canlı önizlemesi
             var hover = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
             hover.Tick += (_, _) => { hover.Stop(); if (btn.IsMouseOver) Preview((AppItem)outer.Tag, btn); };
@@ -575,7 +590,8 @@ namespace KutiDock.Tiles
                 b.Start(BounceKind.Launch, _clock.Elapsed.TotalSeconds);
                 Loop(true);
                 // 1.6.6: ilk açılışta da pencere simgeden Genie ile büyür (PWA, uygulama, dosya, klasör)
-                if (anchor != null) LaunchGenie.Expect(it.Key, () => IconTarget(anchor));
+                // 1.7.2: düğme yeniden kurulduğunda eski anchor düşmüş olabilir; canlı anahtar aramasına düş
+                if (anchor != null) LaunchGenie.Expect(it.Key, () => (anchor.IsVisible ? IconTarget(anchor) : null) ?? IconForKey(it.Key));
             }
             try { Process.Start(new ProcessStartInfo(it.Launch) { UseShellExecute = true }); } catch (Exception) { }
         }
@@ -793,8 +809,9 @@ namespace KutiDock.Tiles
             double gap = 24 * K;
             for (int i = 0; i < _slots.Count; i++) Animate(_slots[i].Shift, ShiftProp, i < index ? -gap / 2 : gap / 2);
             var slots = PinnedSlots();
-            double at = slots.Count == 0 ? 0 : index == 0 ? slots[0].Start : index >= slots.Count ? slots[^1].Start + slots[^1].Size
-                : (slots[index - 1].Start + slots[index - 1].Size + slots[index].Start) / 2;
+            double at = (slots.Count == 0 ? 0 : index == 0 ? slots[0].Start : index >= slots.Count ? slots[^1].Start + slots[^1].Size
+                : (slots[index - 1].Start + slots[index - 1].Size + slots[index].Start) / 2)
+                + (Vertical ? _panel.Margin.Top : _panel.Margin.Left); // _overlay panelin kenar boşluğunu paylaşmaz
             if (_marker == null)
             {
                 _marker = new System.Windows.Shapes.Rectangle { Fill = Theme.Accent, RadiusX = 1.5 * K, RadiusY = 1.5 * K, Opacity = 0 };

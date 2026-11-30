@@ -1,5 +1,25 @@
 # Değişiklik günlüğü
 
+## 1.7.2 (2026-12-01)
+- **Komşu yayılması yalnızca simgeyi değil tüm yuvayı taşır (`AppsTile` / `DockSpread`):** 1.7.1'de yayılma ofseti yalnız
+  `ZoomLayer` ve `Lift` üzerindeki simge resmine uygulanıyordu; sabitlenmiş kart çerçevesi (`TileBg`, 16 px köşeler),
+  üzerine gelme vurgusu, çalışma noktası ve tıklama alanı eski yerinde kalıp simge kartının dışına taşıyordu.
+  - Yayılma dönüşümü (`Slot.Spread`) artık `outer.RenderTransform` grubuna (`poof, shift, spread`) uygulanır; böylece
+    kart, vurgu, nokta ve tıklama alanı birlikte kayar, `ZoomLayer` ise `PointToScreen` üzerinden bu kaymayı kendiliğinden izler.
+  - Büyütme uzaklığı dönüşüm sonrası konum yerine `LayoutInformation.GetLayoutSlot` merkezinden ölçülür (yayılma geri beslemesi yok).
+  - Yeni `DockSpread.Offsets(scales, sizes, factor)` aşırı yükü her yuvanın kendi yerleşim boyutunu (sabitlenmiş kart 54,
+    çalışan simge 42 DIP) kullanır. Yeni `DockSpread.Reserve` uç yuvaların dışarı taşmasını plaka titremesi olmadan baştan
+    `_panel.Margin` ile ayırır; `ZoomLayer` tamponu `46*K + r` olarak güncellendi.
+- **Dock'tan ilk açılışta Genie oynamıyordu (`LaunchGenie` / `LaunchGeniePolicy` / `FrameCheck`):** `hata.log`'daki üç
+  neden birlikte giderildi:
+  - Pencere açılırken dock düğmelerini yenilediğinde (`p.Target()`) yakalanan eski öğe ağaçtan düşüp `simge hedefi yok`
+    veriyordu: canlı `IconFor` / `IconForKey` yedeğine düşülür.
+  - Soğuk başlayan Chromium/Electron pencereleri ilk karesini 2 sn'den geç ve az renkle (ör. boş yeni sekme) çiziyordu:
+    `PaintTimeoutMs` 4000 ms'ye (güvenlik zamanlayıcısı `PaintTimeoutMs + 1500` ms'ye) çıkarıldı ve `FrameCheck.AcceptFrame`
+    `LenientAfterMs` (700 ms) sonrasında ≥ 2 renk kovasını kabul eder (tek renk/siyah kare yine reddedilir).
+  - Arka planda süreci açık kalan tarayıcının dock'tan açılan ilk penceresi 12 saatlik süreç kilidine takılıyordu:
+    `AlreadyPlayed(..., freshLaunch: true)` dock'tan ilk pencerede yalnızca 4 sn'lik uygulama beklemesini uygular.
+
 ## 1.7.1 (2026-12-01)
 - Klasik dock macOS hareket ve köşe iyileştirmesi:
   - Komşu yayılması (`DockSpread`): büyüyen simge yanındaki simgeleri eksen boyunca iterek yer açar; büyüyen grup

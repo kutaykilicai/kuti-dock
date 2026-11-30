@@ -149,21 +149,25 @@ namespace KutiDock
                 }
                 if (Done.Count > 500) Done.Clear();
                 Done.Add(hwnd);
-                var dock = p.Target()?.Item3 ?? IntPtr.Zero;
+                // 1.7.2: butonlar yeniden kurulunca yakalanan öğe ağaçtan düşmüş olabilir; canlı anahtar aramasına düş
+                Func<(KutiDock.Mac.Interop.RECT Icon, KutiDock.Mac.Core.DockEdge Edge, IntPtr Dock)?> live =
+                    () => p.Target() ?? IconFor(p.Key)() ?? IconFor(key)();
+                var dock = live()?.Dock ?? IntPtr.Zero;
                 if (Native.ForegroundIsFullscreen(dock)) { Trace($"atlandı ({exe}): tam ekran"); return; }
                 var now = DateTime.UtcNow;
                 Played.RemoveAll(x => now - x.AtUtc > TimeSpan.FromMilliseconds(LaunchGeniePolicy.PerProcessMs));
-                if (LaunchGeniePolicy.AlreadyPlayed(Played, key, (int)pid, now))
+                bool fresh = viaDock && !HasOpenWindows(key, hwnd);
+                if (LaunchGeniePolicy.AlreadyPlayed(Played, key, (int)pid, now, fresh))
                 { Trace($"atlandı ({exe}): aynı süreçte veya birkaç saniye içinde zaten oynatıldı"); return; }
                 Played.Add(new LaunchGeniePolicy.LaunchPlay(key, (int)pid, now));
                 Trace($"bulundu ({exe}): {(viaDock ? "dock'tan başlatıldı" : "sistem geneli ilk pencere")}");
                 if (Peek()) Trace($"dock kısa süre gösterildi ({exe})");
-                Play(hwnd, p, exe);
+                Play(hwnd, live, exe);
             }
             catch (Exception) { }
         }
 
-        static void Play(IntPtr hwnd, Pending p, string exe)
+        static void Play(IntPtr hwnd, Func<(KutiDock.Mac.Interop.RECT Icon, KutiDock.Mac.Core.DockEdge Edge, IntPtr Dock)?> live, string exe)
         {
             // Windows'un açılış animasyonu kapatılır, pencere Genie bitene kadar gizlenir.
             // 1.6.21: DWMWA_CLOAK başka sürecin penceresinde E_ACCESSDENIED döner (Kasa'da ölçüldü); 1.6.19'dan beri
@@ -180,9 +184,10 @@ namespace KutiDock
             }
             Hidden[hwnd] = how;
             var ui = Dispatcher.CurrentDispatcher;
-            var until = DateTime.UtcNow.AddMilliseconds(LaunchGeniePolicy.PaintTimeoutMs);
-            // Güvenlik: ne olursa olsun pencere en geç 3 sn'de görünür olur
-            var guard = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.5) };
+            var started = DateTime.UtcNow;
+            var until = started.AddMilliseconds(LaunchGeniePolicy.PaintTimeoutMs);
+            // Güvenlik: ne olursa olsun pencere en geç PaintTimeoutMs + 1,5 sn'de görünür olur
+            var guard = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(LaunchGeniePolicy.PaintTimeoutMs + 1500) };
             guard.Tick += (_, _) => { guard.Stop(); Reveal(hwnd); };
             guard.Start();
 
@@ -192,7 +197,8 @@ namespace KutiDock
                 Task.Run(() =>
                 {
                     var c = IsWindow(hwnd) ? GenieCapture.From(hwnd, ref buffer) : null;
-                    return c != null && FrameCheck.HasDetail(c.Pixels, c.Width, c.Height) ? c : null;
+                    double elapsed = (DateTime.UtcNow - started).TotalMilliseconds;
+                    return c != null && FrameCheck.AcceptFrame(c.Pixels, c.Width, c.Height, elapsed) ? c : null;
                 }).ContinueWith(t => ui.BeginInvoke(new Action(() =>
                 {
                     try
@@ -206,7 +212,7 @@ namespace KutiDock
                             guard.Stop(); Reveal(hwnd); return;
                         }
                         Peek(); // 1.6.10: dock Genie bitene kadar açık kalsın
-                        var target = p.Target();
+                        var target = live();
                         bool played = target != null && !Native.IsIconic(hwnd)
                             && ClassicGenie.PlayLaunch(hwnd, c, target.Value.Icon, target.Value.Edge, target.Value.Dock, () => { guard.Stop(); Reveal(hwnd); });
                         if (!played) { guard.Stop(); Reveal(hwnd); Trace($"atlandı ({exe}): {(target == null ? "simge hedefi yok" : "Genie oynatılamadı (başka animasyon ya da ekran kartı)")}"); }
