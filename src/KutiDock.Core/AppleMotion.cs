@@ -56,6 +56,14 @@ public static class AppleMotion
     public static double Blur(double progress, double max) => max * Math.Clamp(1 - progress / 0.7, 0, 1);
 
     /// <summary>
+    /// Otomatik gizleme kayması sırasında saydamlık: tam mesafe (ekran dışına çekilme) saydamlık korur —
+    /// dock ekranda görünmez olunca saydamlık yoktur; kısa kayma (örn. üst/alt 14 DIP) düz solar.
+    /// macOS: tam kayma saydamlıksız olur (dock ekran dışına tamamen kayar), kısa kayma solar.
+    /// </summary>
+    public static double SlideOpacity(double progress, bool fullSlide) =>
+        fullSlide ? Math.Clamp(progress * 4, 0, 1) : Math.Clamp(progress, 0, 1);
+
+    /// <summary>
     /// Genie zamanlaması: küçültme yumuşak başlar ve simgeye yumuşakça girer (yarı doğrusal, yarı smoothstep;
     /// huni şekli zaten Genie.Compute'ta);
     /// geri açılma kritik sönümlü yayla hızlı başlar, pencere yerine taşmadan oturur. t, p: 0..1.

@@ -156,9 +156,23 @@ namespace KutiDock.Tiles
                 draw.Add(new ZoomLayer.Item(sl.Img, sl.Img.Source, sl.Cur, lx, ly, ox, oy));
                 drawSlots.Add(sl);
             }
-            // Büyüyen ya da zıplayan simge varken hepsi katmanda çizilir; katman kullanılamazsa eski yol (dock içinde dönüşüm).
-            bool lifted = draw.Exists(d => d.Scale > 1.0005 || d.LiftX != 0 || d.LiftY != 0);
-            bool drawn = lifted && layerOk && (_zoom ??= new ZoomLayer()).Draw(this, draw, 46 * K, _self());
+            // 1.7.1: macOS komşu yayılması — büyüyen simge yanındakileri iterek yer açar; büyüme iki yana eşit dağıtılır
+            var scales = draw.Select(d => d.Scale).ToArray();
+            var offs = DockSpread.Offsets(scales, Magnify.ClassicPitch * K, DockSpread.Classic);
+            bool anySpread = false;
+            for (int i = 0; i < draw.Count && i < offs.Length; i++)
+            {
+                var d = draw[i];
+                // Yatay dock: LiftX; dikey dock Sol/Sag: LiftY
+                double lx = d.LiftX + (vertical ? 0 : offs[i]);
+                double ly = d.LiftY + (vertical ? offs[i] : 0);
+                draw[i] = new ZoomLayer.Item(d.Host, d.Source, d.Scale, lx, ly, d.OriginX, d.OriginY);
+                if (Math.Abs(offs[i]) > 0.05) { anySpread = true; busy = true; }
+            }
+            double pad = 46 * K + DockSpread.MaxAbs(offs);
+            // Büyüyen, zıplayan ya da yayılan simge varken hepsi katmanda çizilir; katman kullanılamazsa eski yol (dock içinde dönüşüm).
+            bool lifted = anySpread || draw.Exists(d => d.Scale > 1.0005 || d.LiftX != 0 || d.LiftY != 0);
+            bool drawn = lifted && layerOk && (_zoom ??= new ZoomLayer()).Draw(this, draw, pad, _self());
             if (ZoomLayerPolicy.KeepLayer(lifted, layerOk, drawn))
             {
                 // 1.6.28: asıl simge YALNIZCA katmanda gerçekten çizildiyse gizlenir; çizilmeyen (yüklenmemiş, görünmez) simge dock'ta kalır

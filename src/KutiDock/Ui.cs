@@ -206,7 +206,7 @@ namespace KutiDock
             {
                 double o = off * (1 - p);
                 if (side) { tt.X = o; tt.Y = 0; } else { tt.Y = o; tt.X = 0; }
-                w.Opacity = Math.Clamp(p, 0, 1);
+                w.Opacity = AppleMotion.SlideOpacity(p, distance > 20);
             };
             if (show && !w.IsVisible) run.Jump(0);
             run.To(show ? 1 : 0, show ? AppleMotion.DockShow : AppleMotion.DockHide, () => { done?.Invoke(); if (!show) w.Opacity = 1; });
@@ -281,6 +281,85 @@ namespace KutiDock
                 }
             }
             dc.DrawGeometry(null, new Pen(Stroke, 1.4) { LineJoin = PenLineJoin.Round }, g);
+        }
+    }
+
+    /// <summary>
+    /// 1.7.1: Apple tarzı sürekli köşeli (squircle) dock plakası. Standart Border dairesel yay kullanır ve teğette
+    /// kırık bırakır; bu sınıf ContinuousCorner çokgenini StreamGeometry ile çizer ve çocukları aynı geometriyle kırpar.
+    /// </summary>
+    internal sealed class SmoothPlate : Border
+    {
+        double _w = -1, _h = -1, _r = -1, _t = -1;
+        StreamGeometry _clipGeo, _strokeGeo;
+        Brush _penBrush; double _penThick = -1; Pen _pen;
+
+        void EnsureGeometry(double w, double h)
+        {
+            double r = CornerRadius.TopLeft, t = BorderThickness.Left;
+            if (w <= 0 || h <= 0) { _clipGeo = _strokeGeo = null; _w = w; _h = h; _r = r; _t = t; return; }
+            if (w == _w && h == _h && r == _r && t == _t) return;
+            _w = w; _h = h; _r = r; _t = t;
+            _clipGeo = BuildGeometry(w, h, r, 0);
+            _strokeGeo = t > 0 && w > t && h > t ? BuildGeometry(w, h, r, t / 2.0) : null;
+        }
+
+        static StreamGeometry BuildGeometry(double w, double h, double r, double inset)
+        {
+            double iw = w - inset * 2, ih = h - inset * 2;
+            if (iw <= 0 || ih <= 0) return null;
+            var pts = ContinuousCorner.RoundedRect(iw, ih, Math.Max(0, r - inset));
+            if (pts.Count < 3) return null;
+            var g = new StreamGeometry();
+            using (var ctx = g.Open())
+            {
+                ctx.BeginFigure(new Point(pts[0].X + inset, pts[0].Y + inset), true, true);
+                for (int i = 1; i < pts.Count; i++)
+                    ctx.LineTo(new Point(pts[i].X + inset, pts[i].Y + inset), true, false);
+            }
+            g.Freeze();
+            return g;
+        }
+
+        void UpdateClip(double w, double h)
+        {
+            EnsureGeometry(w, h);
+            if (!ReferenceEquals(Clip, _clipGeo)) Clip = _clipGeo;
+        }
+
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            var s = base.ArrangeOverride(finalSize);
+            UpdateClip(s.Width, s.Height);
+            return s;
+        }
+
+        protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
+        {
+            base.OnRenderSizeChanged(sizeInfo);
+            UpdateClip(sizeInfo.NewSize.Width, sizeInfo.NewSize.Height);
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            // base.OnRender çağrılmaz: dairesel köşe yerine yalnızca sürekli köşe çizilir
+            double w = ActualWidth, h = ActualHeight;
+            if (w <= 0 || h <= 0) return;
+            EnsureGeometry(w, h);
+            if (_clipGeo == null) return;
+            if (Background != null) dc.DrawGeometry(Background, null, _clipGeo);
+            double t = BorderThickness.Left;
+            if (BorderBrush != null && t > 0 && _strokeGeo != null)
+            {
+                if (!ReferenceEquals(_penBrush, BorderBrush) || _penThick != t)
+                {
+                    _penBrush = BorderBrush; _penThick = t;
+                    _pen = new Pen(BorderBrush, t) { LineJoin = PenLineJoin.Round };
+                    if (_pen.CanFreeze) _pen.Freeze();
+                }
+                dc.DrawGeometry(null, _pen, _strokeGeo);
+            }
         }
     }
 }

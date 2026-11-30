@@ -30,3 +30,27 @@ Videolardan kod, görsel ya da ses alınmadı; yalnızca ilkeler çıkarıldı v
 
 Bütün yaylar yalnızca hareket sürerken ekran yenilemesine bağlanır; bulanıklık efekti hareket bitince kaldırılır.
 Değerlerin testleri: `tests/KutiDock.Tests/CoreTests.cs` (`V165AppleMotionTests`).
+
+## 1.7.1: Nexus Dock / Windhawk incelemesi
+
+> **Not:** Winstep lisansı ikili dosyanın tersine mühendislikle incelenmesini yasakladığı için Nexus Dock çalıştırılabilir
+> dosyası **incelenmedi**; yalnızca "MacOs Tahoe" tema yedeğinin ayar dosyası okundu. Hiçbir üçüncü parti kod ya da
+> görsel kopyalanmadı; tüm uygulama sıfırdan Kuti Dock içinde yazıldı.
+
+### Referans değerler
+- **Winstep Nexus Dock "MacOs Tahoe" tema yedeği (yalnızca ayarlar):** `DockIconSize = 50`, `DockMagPixels = 72`
+  (azami ×1,44 büyütme), `DockIconShift = True` (büyütme sırasında komşu simgeler açılır), `DockIconSpacing = 6`,
+  `DockEdgeOffset = 18`, `DockAutoHideMode = 1`; plaka oranları ~85 px yükseklikte ~13–14 px köşe yarıçapı, %40 beyaz dolgu, 1 px kenarlık.
+- **Windhawk "Taskbar Dock Animation" (MIT) varsayılanları:** kosinüs eğrisi, `MaxScale %130`, `EffectRadius 100 px`,
+  `SpacingFactor %50` (`extraWidth_i = (scale_i - 1) * width * 0.5`), `Lerp 60/s`.
+- **Windhawk "MacOS Style Dock" (GPL-3.0, yalnızca sayısal değerler):** köşe yarıçapı = `0,30 × dock yüksekliği`;
+  Apple sürekli köşe (squircle, eğri köşeden `~1,53 × r` önce başlar); otomatik gizleme kayması 250 ms smoothstep ve
+  **solma yok**; kosinüs büyütmede komşular uzak uç sabit kalacak şekilde yayılır.
+
+### Kuti Dock 1.7.1 karşılıkları
+| Öz | Uygulama |
+|---|---|
+| Komşu yayılması | `KutiDock.Core/DockSpread.cs` (`Classic = 0.5`) ve `AppsTile.Frame`: ölçeklerden eksen ofseti, `ZoomLayer` ve yedek `sl.Lift` |
+| Sürekli köşe (squircle) | `KutiDock.Core/ContinuousCorner.cs` (`Smoothing = 0.6`, `e ≈ 1,53·r`), `SmoothPlate` (`Ui.cs`) ve `Native.SmoothRectRgn` (`DockWindow.cs`) |
+| Tam kaymada solmasız gizlenme | `AppleMotion.SlideOpacity(progress, fullSlide)` ve `Anim.Slide` (`distance > 20`) |
+| Testler | `tests/KutiDock.Tests/V171Tests.cs` |

@@ -1,5 +1,15 @@
 # Değişiklik günlüğü
 
+## 1.7.1 (2026-12-01)
+- Klasik dock macOS hareket ve köşe iyileştirmesi:
+  - Komşu yayılması (`DockSpread`): büyüyen simge yanındaki simgeleri eksen boyunca iterek yer açar; büyüyen grup
+    iki yana eşit açılır, şerit ve plaka yerinde kalır (Nexus Dock `IconShift` / Windhawk `SpacingFactor %50` oranı). Yatay ve dikey kenarlarda otomatik uygulanır.
+  - Sürekli köşeler (`ContinuousCorner` / `SmoothPlate` / `SmoothRectRgn`): dock plakası ve DWM bulanıklık pencere
+    bölgesi artık düz daire yayı yerine Apple tarzı süperellips sürekli köşe (squircle, `Smoothing = 0.6`, eğri köşeden
+    ~1,53 r önce başlar) kullanır; köşelerde teğet kırığı olmaz.
+  - Otomatik gizleme saydamlığı (`AppleMotion.SlideOpacity`): tam mesafe ekran dışına kaymada dock saydamlaşmadan
+    (saydamlık `progress * 4` ile hemen dolarak) tamamen dışarı kayar; yalnızca kısa kaymalarda (14 DIP) solar.
+
 ## 1.7.0 (2026-11-28)
 - **Dock araması Başlat'ta çıkan şeyleri bulmuyordu (örnek: "deepseek ajan"):** kök neden, dizin sonuçlarında yol olarak `System.ItemPathDisplay`
   kullanılmasıydı. Türkçe Windows'ta bu yerelleştirilmiş görünüm adıdır (`C:\Kullanıcılar\Kutay\Masaüstü\DeepSeek Ajan.lnk`); diskte

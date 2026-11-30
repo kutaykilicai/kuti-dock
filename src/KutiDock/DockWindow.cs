@@ -175,7 +175,7 @@ namespace KutiDock
 
         Border Body(UIElement child, double k, bool vertical)
         {
-            var b = new Border
+            var b = new SmoothPlate
             {
                 CornerRadius = new CornerRadius(16 * k), Background = _theme.DockBg,
                 BorderBrush = _theme.DockBorder, BorderThickness = new Thickness(1), Child = child, ClipToBounds = true,
@@ -230,7 +230,7 @@ namespace KutiDock
                 Native.SetWindowPos(_hwnd, IntPtr.Zero, (int)Math.Round(x), (int)Math.Round(y), 0, 0, Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
                 double f = _lastNatural > 0 ? Math.Min(1, ActualWidth / _lastNatural) : 1; // daralınca köşe yarıçapı da küçülür
                 int rr = (int)Math.Round(32 * _s.Settings.Scale * f * d.DpiScaleX);
-                Native.SetWindowRgn(_hwnd, Native.CreateRoundRectRgn(0, 0, (int)Math.Round(wpx) + 1, (int)Math.Round(hpx) + 1, rr, rr), true);
+                Native.SetWindowRgn(_hwnd, Native.SmoothRectRgn((int)Math.Round(wpx) + 1, (int)Math.Round(hpx) + 1, rr / 2.0), true);
                 return;
             }
             var set = _s.Settings; double k = set.Scale, margin = 8;
@@ -254,7 +254,7 @@ namespace KutiDock
                     int rpx = (int)Math.Round(32 * k * dpi.DpiScaleX);
                     int aw = Native.GetWindowRect(_hwnd, out var wr) ? wr.Right - wr.Left : (int)Math.Round(w * dpi.DpiScaleX);
                     int ah = wr.Bottom - wr.Top > 0 ? wr.Bottom - wr.Top : (int)Math.Round(h * dpi.DpiScaleY);
-                    Native.SetWindowRgn(_hwnd, Native.CreateRoundRectRgn(0, 0, aw + 1, ah + 1, rpx, rpx), true);
+                    Native.SetWindowRgn(_hwnd, Native.SmoothRectRgn(aw + 1, ah + 1, rpx / 2.0), true);
                     return;
                 }
             }
@@ -278,7 +278,7 @@ namespace KutiDock
             }
             // Bulanıklık dikdörtgen olmasın: pencere bölgesini yuvarlak köşeli yap
             int pw = (int)Math.Round(w * dpi.DpiScaleX), ph = (int)Math.Round(h * dpi.DpiScaleY), r = (int)Math.Round(32 * k * dpi.DpiScaleX);
-            Native.SetWindowRgn(_hwnd, Native.CreateRoundRectRgn(0, 0, pw + 1, ph + 1, r, r), true);
+            Native.SetWindowRgn(_hwnd, Native.SmoothRectRgn(pw + 1, ph + 1, r / 2.0), true);
         }
 
         void CheckFullscreen()
