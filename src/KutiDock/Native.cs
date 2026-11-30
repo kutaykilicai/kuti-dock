@@ -105,18 +105,49 @@ namespace KutiDock
         [StructLayout(LayoutKind.Sequential)] struct ACCENT_POLICY { public int AccentState, AccentFlags, GradientColor, AnimationId; }
         [StructLayout(LayoutKind.Sequential)] struct WINCOMPATTRDATA { public int Attribute; public IntPtr Data; public int SizeOfData; }
         [DllImport("user32.dll")] static extern int SetWindowCompositionAttribute(IntPtr h, ref WINCOMPATTRDATA d);
-        public static void SetBlur(IntPtr hwnd, bool on)
+
+        /// <summary>
+        /// 1.7.3: Önce akrilik bulanıklık (4) dener; başarısız olursa klasik bulanıklığa (3) düşer.
+        /// Akrilik başarıyla etkinleştirilirse true döndürür.
+        /// </summary>
+        public static bool SetBlur(IntPtr hwnd, bool on, int gradientColor = 0)
         {
-            var accent = new ACCENT_POLICY { AccentState = on ? 3 : 0 }; // 3 = ACCENT_ENABLE_BLURBEHIND
+            if (hwnd == IntPtr.Zero) return false;
+            if (!on)
+            {
+                ApplyAccent(hwnd, new ACCENT_POLICY { AccentState = 0 });
+                return false;
+            }
+            // 4 = ACCENT_ENABLE_ACRYLICBLURBEHIND, AccentFlags = 2 (gradient rengini kullan)
+            if (ApplyAccent(hwnd, new ACCENT_POLICY { AccentState = 4, AccentFlags = 2, GradientColor = gradientColor }) != 0)
+                return true;
+            // 3 = ACCENT_ENABLE_BLURBEHIND (eski Windows 10 sürümleri için yedek)
+            ApplyAccent(hwnd, new ACCENT_POLICY { AccentState = 3 });
+            return false;
+        }
+
+        static int ApplyAccent(IntPtr hwnd, ACCENT_POLICY accent)
+        {
             int size = Marshal.SizeOf(accent);
             IntPtr p = Marshal.AllocHGlobal(size);
             try
             {
                 Marshal.StructureToPtr(accent, p, false);
                 var d = new WINCOMPATTRDATA { Attribute = 19, Data = p, SizeOfData = size }; // WCA_ACCENT_POLICY
-                SetWindowCompositionAttribute(hwnd, ref d);
+                return SetWindowCompositionAttribute(hwnd, ref d);
             }
             finally { Marshal.FreeHGlobal(p); }
+        }
+
+        /// <summary>Windows sistem temasının koyu olup olmadığını okur (hata durumunda koyu varsayılır).</summary>
+        public static bool SystemDark()
+        {
+            try
+            {
+                using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+                return KutiDock.Core.GlassMaterial.DarkFromRegistryValue(k?.GetValue("SystemUsesLightTheme"));
+            }
+            catch (Exception) { return true; }
         }
 
         // AppBar (ekranda alan ayırma, görev çubuğu otomatik gizleme)

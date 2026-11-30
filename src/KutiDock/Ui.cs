@@ -290,18 +290,20 @@ namespace KutiDock
     /// </summary>
     internal sealed class SmoothPlate : Border
     {
+        public Brush Highlight, Shade, Grain;
         double _w = -1, _h = -1, _r = -1, _t = -1;
-        StreamGeometry _clipGeo, _strokeGeo;
-        Brush _penBrush; double _penThick = -1; Pen _pen;
+        StreamGeometry _clipGeo, _strokeGeo, _highlightGeo;
+        Brush _penBrush, _hiBrush; double _penThick = -1; Pen _pen, _hiPen;
 
         void EnsureGeometry(double w, double h)
         {
             double r = CornerRadius.TopLeft, t = BorderThickness.Left;
-            if (w <= 0 || h <= 0) { _clipGeo = _strokeGeo = null; _w = w; _h = h; _r = r; _t = t; return; }
+            if (w <= 0 || h <= 0) { _clipGeo = _strokeGeo = _highlightGeo = null; _w = w; _h = h; _r = r; _t = t; return; }
             if (w == _w && h == _h && r == _r && t == _t) return;
             _w = w; _h = h; _r = r; _t = t;
             _clipGeo = BuildGeometry(w, h, r, 0);
             _strokeGeo = t > 0 && w > t && h > t ? BuildGeometry(w, h, r, t / 2.0) : null;
+            _highlightGeo = w > 3 && h > 3 ? BuildGeometry(w, h, r, 1.5) : null;
         }
 
         static StreamGeometry BuildGeometry(double w, double h, double r, double inset)
@@ -349,6 +351,8 @@ namespace KutiDock
             EnsureGeometry(w, h);
             if (_clipGeo == null) return;
             if (Background != null) dc.DrawGeometry(Background, null, _clipGeo);
+            if (Shade != null) dc.DrawGeometry(Shade, null, _clipGeo);
+            if (Grain != null) dc.DrawGeometry(Grain, null, _clipGeo);
             double t = BorderThickness.Left;
             if (BorderBrush != null && t > 0 && _strokeGeo != null)
             {
@@ -359,6 +363,16 @@ namespace KutiDock
                     if (_pen.CanFreeze) _pen.Freeze();
                 }
                 dc.DrawGeometry(null, _pen, _strokeGeo);
+            }
+            if (Highlight != null && _highlightGeo != null)
+            {
+                if (!ReferenceEquals(_hiBrush, Highlight))
+                {
+                    _hiBrush = Highlight;
+                    _hiPen = new Pen(Highlight, 1) { LineJoin = PenLineJoin.Round };
+                    if (_hiPen.CanFreeze) _hiPen.Freeze();
+                }
+                dc.DrawGeometry(null, _hiPen, _highlightGeo);
             }
         }
     }

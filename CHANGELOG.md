@@ -1,5 +1,11 @@
 # Değişiklik günlüğü
 
+## 1.7.3 (2026-12-01)
+- **"Cam" stili için gerçekçi Apple tarzı akrilik cam malzemesi (`GlassMaterial` / `Theme` / `SmoothPlate` / `Native`):**
+  - **Yöntem:** Eski soluk `ACCENT_ENABLE_BLURBEHIND` (3) yerine Windows akrilik bulanıklık (`ACCENT_ENABLE_ACRYLICBLURBEHIND` = 4, `AccentFlags = 2`) ve sistemin açık/koyu kipine (`SystemUsesLightTheme`) göre renk tonlu katmanlar kullanılır; akrilik desteklemeyen eski Windows 10 sürümlerinde klasik bulanıklığa düşülür ve sonuç `hata.log`a tek satır yazılır.
+  - **Parametreler:** Koyu kipte renk tonu `(28,28,30)` `#5C` (%36), yansıma `0.10 → 0.02`, üst iç parlaklık `0.38` (`0 → 0.45`), dış çerçeve siyah `0.28`, alt iç gölge siyah `0.10` (`0.70 → 1.0`), widget hapları `0.10 → 0.04` (üzerine gelince `+0.06`) ve üstten aydınlanan kenar `0.22 → 0.04`. Açık kipte renk tonu `(246,246,248)` `#66` (%40), yansıma `0.30 → 0.08`, üst iç parlaklık `0.70`, dış çerçeve `0.12`, alt iç gölge `0.04`, widget hapları `0.35 → 0.15` (kenar `0.60 → 0.15`) ve koyu yazı `#1C1C1E`. Tüm plakaya bantlaşmayı kıran `64×64` gri tonlu `0.035` saydamlıklı dondurulmuş gren dokusu (`Gray8` `ImageBrush`) eklenir; tüm fırçalar ve `SmoothPlate` geometrileri bir kez oluşturulup dondurulur (kare başı ayırma yoktur).
+  - **Sınırlar:** Windows Accent API'si macOS vibrancy'deki arka plan doygunluk artışını dışa açmadığı için renk doygunlaştırma uygulanamaz; pencere bölgesinin (`SetWindowRgn`) dışına gölge çizilemediği için dış gölge yerine en alt %30'luk bölgede yumuşak iç derinlik gölgesi kullanılır.
+
 ## 1.7.2 (2026-12-01)
 - **Komşu yayılması yalnızca simgeyi değil tüm yuvayı taşır (`AppsTile` / `DockSpread`):** 1.7.1'de yayılma ofseti yalnız
   `ZoomLayer` ve `Lift` üzerindeki simge resmine uygulanıyordu; sabitlenmiş kart çerçevesi (`TileBg`, 16 px köşeler),

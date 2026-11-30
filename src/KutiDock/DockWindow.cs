@@ -87,6 +87,7 @@ namespace KutiDock
             SizeChanged += (_, _) => Place();
             // Per-Monitor V2: başka DPI'lı ekrana geçince WPF pencereyi yeniden boyutlar; yer, yeni ölçekle tazelenir
             DpiChanged += (_, _) => Dispatcher.BeginInvoke(new Action(Place), DispatcherPriority.Loaded);
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
             Build();
             _timer.Tick += (_, _) => Tick();
             _timer.Start();
@@ -164,7 +165,9 @@ namespace KutiDock
             else _body = Body(_row, k, false);
             if (_anchor != StripAnchor.Kenar)
             {
+                var oldFit = _fit;
                 _fit = new Viewbox { Child = _body, StretchDirection = StretchDirection.DownOnly };
+                if (oldFit != null) { _fit.MaxWidth = oldFit.MaxWidth; _fit.Visibility = oldFit.Visibility; }
                 Content = _fit;
             }
             else Content = _body;
@@ -180,6 +183,12 @@ namespace KutiDock
                 CornerRadius = new CornerRadius(16 * k), Background = _theme.DockBg,
                 BorderBrush = _theme.DockBorder, BorderThickness = new Thickness(1), Child = child, ClipToBounds = true,
             };
+            if (_theme.Glass)
+            {
+                b.Highlight = _theme.PlateHighlight;
+                b.Shade = _theme.PlateShade;
+                b.Grain = _theme.Grain;
+            }
             if (vertical) b.Width = 58 * k; else b.Height = 54 * k;
             if (_s.Settings.FullWidth && !vertical)
             {
@@ -189,10 +198,32 @@ namespace KutiDock
             return b;
         }
 
+        bool _blurSubscribed;
+        string _lastBlurLog;
         void ApplyBlur()
         {
-            if (_hwnd == IntPtr.Zero) { SourceInitialized += (_, _) => ApplyBlur(); return; }
-            Native.SetBlur(_hwnd, _theme.Blur);
+            if (_hwnd == IntPtr.Zero)
+            {
+                if (!_blurSubscribed) { _blurSubscribed = true; SourceInitialized += (_, _) => ApplyBlur(); }
+                return;
+            }
+            bool acrylic = Native.SetBlur(_hwnd, _theme.Blur, _theme.AccentColor);
+            if (_theme.Blur)
+            {
+                string msg = acrylic ? "Cam: akrilik bulanıklık açık" : "Cam: akrilik yok, klasik bulanıklık";
+                if (msg != _lastBlurLog) { _lastBlurLog = msg; Log(msg); }
+            }
+            else _lastBlurLog = null;
+        }
+
+        void OnUserPreferenceChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
+        {
+            if (e.Category != Microsoft.Win32.UserPreferenceCategory.General) return;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_theme == null || !_theme.Glass) return;
+                if (Native.SystemDark() != _theme.Dark) Build();
+            }));
         }
 
         /// <summary>Daraltılmamış genişlik, verilen monitör ölçeğinde piksel (kenar boşluğu dahil).</summary>
@@ -558,6 +589,7 @@ namespace KutiDock
 
         protected override void OnClosed(EventArgs e)
         {
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             _timer.Stop(); _fsTimer.Stop(); _hoverTimer.Stop();
             if (_alertOwner == this) _alertOwner = null;
             _appBar?.Remove();
