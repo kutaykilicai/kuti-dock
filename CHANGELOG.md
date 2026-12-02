@@ -1,5 +1,14 @@
 # Değişiklik günlüğü
 
+## 1.7.8 — 2026-12-02
+
+- **Otomatik gizleme sırasında kalan gri iz düzeltildi (`Native` / `SlideMath` / `Anim.Slide` / `DockWindow`):**
+  - **Kök neden:** DWM akrilik/bulanıklık efekti WPF içeriğine değil pencere bölgesine (`SetWindowRgn`) bağlıdır. `Anim.Slide` yalnızca `_body` (`TranslateTransform`) katmanını kaydırıp `Window.Opacity`'yi soluklaştırırken pencere bölgesi sabit kalıyordu; akrilik `Window.Opacity`'yi yok saydığından içerik ekran dışına kaydıktan sonra yay durulup `Hide()` çağrılana dek (~300 ms) boş gri akrilik plaka yerinde kalıyordu.
+  - **Düzeltme:** `SlideMath.PlateOffsetDip` ile kayma ofseti tek kaynaktan hesaplanır, `Anim.Slide` her karede `onOffset` geri çağrısını çalıştırır ve `DockWindow` `Native.SlidRgn` (`SmoothRectRgn` → `OffsetRgn` → pencere sınırıyla `CombineRgn(RGN_AND)`) kullanarak pencere bölgesini de animasyonla kaydırır (tamamen dışarı çıktığında boş bölge uygulanır; GDI bölgesi sızdırılmaz). Kısa kayma (14 DIP) yolu da aynı mekanizmayla düzeltildi.
+- **"Cam" malzemesi Apple Liquid Glass ("Regular") görünümüne yenilendi (`DockMaterial` / `Theme` / `DockWindow`):**
+  - Koyu kipte `rgb(20,24,34)` `%76` (`0xC2`), açık kipte `rgb(246,247,250)` `%80` (`0xCC`) sistem akrilik tonu; üstte speküler beyaz parlama → ortada saydam → altta hafif `#0A84FF` mavi yansıma veren çok duraklı `PlateFillStops` gradyanı; 3 duraklı üstten parlayan `Rim` kenar çizgisi ve döşeme arkasında yüksek okunabilirlik sağlayan `TileFill`/`Fg`/`FgDim` renkleri kullanıldı.
+  - Ek iş parçacığı, zamanlayıcı veya ekran yakalama olmadan en parlak/en koyu duvar kağıtları üzerinde WCAG ≥ 4,5:1 (ana metin ≥ 7:1) kontrastı korunur; saydamlık kapalıyken opak yedek (`#FF1C1E24` koyu / `#FFEEF0F4` açık) uygulanır ve durum günlüğe `"Cam: Apple malzeme 1.7.8 (akrilik, koyu|açık)"` olarak yazılır.
+
 ## 1.7.7 — 2026-12-02
 
 - Galaxy Buds "Bağlantıyı kes" düzeltmesi: IPart arayüz kimliği resmi IID ile düzeltildi; IKsControl tüm bağlayıcı ve alt birimlerde aranır; HRESULT'lar `hata.log`'a yazılır. KS başarısız olup aygıt hâlâ bağlıysa `IOCTL_BTH_DISCONNECT_DEVICE` ile radyo ACL koparması denenir. Başarısız kalırsa döşemede "Kesilemedi" görünür.

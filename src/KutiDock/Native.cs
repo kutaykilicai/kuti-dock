@@ -40,7 +40,12 @@ namespace KutiDock
         [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
         public const uint SWP_NOSIZE = 0x1, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10;
         [DllImport("gdi32.dll")] public static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int w, int h);
+        [DllImport("gdi32.dll")] public static extern IntPtr CreateRectRgn(int x1, int y1, int x2, int y2);
+        [DllImport("gdi32.dll")] public static extern int CombineRgn(IntPtr hrgnDst, IntPtr hrgnSrc1, IntPtr hrgnSrc2, int fnCombineMode);
+        [DllImport("gdi32.dll")] public static extern int OffsetRgn(IntPtr hrgn, int nXOffset, int nYOffset);
+        [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr hObject);
         [DllImport("gdi32.dll")] static extern IntPtr CreatePolygonRgn(POINT[] pts, int n, int mode);
+        const int RGN_AND = 1, NULLREGION = 1;
 
         /// <summary>1.7.1: sürekli köşeli (squircle) pencere bölgesi; bulanıklık dikdörtgen ya da kırık köşeli kalmasın (WINDING=2).</summary>
         public static IntPtr SmoothRectRgn(int w, int h, double radiusPx)
@@ -51,6 +56,30 @@ namespace KutiDock
             for (int i = 0; i < poly.Count; i++)
                 pts[i] = new POINT { X = (int)Math.Round(poly[i].X), Y = (int)Math.Round(poly[i].Y) };
             return CreatePolygonRgn(pts, pts.Length, 2);
+        }
+
+        /// <summary>1.7.8: kayan dock için pencere bölgesini (dxPx, dyPx) kaydırıp pencere sınırına kırpar; tamamen dışarıdaysa boş bölge döner.</summary>
+        public static IntPtr SlidRgn(int w, int h, double radiusPx, int dxPx, int dyPx)
+        {
+            if (w <= 0 || h <= 0) return IntPtr.Zero;
+            if (dxPx == 0 && dyPx == 0) return SmoothRectRgn(w, h, radiusPx);
+            if (Math.Abs(dxPx) >= w || Math.Abs(dyPx) >= h) return CreateRectRgn(0, 0, 0, 0);
+            IntPtr rgn = SmoothRectRgn(w, h, radiusPx);
+            if (rgn == IntPtr.Zero) return IntPtr.Zero;
+            IntPtr bounds = CreateRectRgn(0, 0, w, h);
+            if (bounds == IntPtr.Zero) return rgn;
+            try
+            {
+                OffsetRgn(rgn, dxPx, dyPx);
+                int kind = CombineRgn(rgn, rgn, bounds, RGN_AND);
+                if (kind == NULLREGION || kind == 0)
+                {
+                    DeleteObject(rgn);
+                    return CreateRectRgn(0, 0, 0, 0);
+                }
+                return rgn;
+            }
+            finally { DeleteObject(bounds); }
         }
 
         [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);

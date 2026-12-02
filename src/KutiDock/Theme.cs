@@ -31,7 +31,6 @@ namespace KutiDock
             bool dark = Native.SystemDark();
             bool transparency = Native.SystemTransparencyEnabled();
             var spec = DockMaterial.For(dark, transparency);
-            uint fillArgb = (spec.PlateFillArgb >> 24) == 0 ? 0x01000000u : spec.PlateFillArgb;
             Color rimTop = FromArgb(spec.RimTopArgb), rimBottom = FromArgb(spec.RimBottomArgb);
             return new Theme
             {
@@ -40,11 +39,11 @@ namespace KutiDock
                 Dark = dark,
                 Transparency = transparency,
                 AccentColor = unchecked((int)spec.AcrylicTintAbgr),
-                DockBg = ArgbBrush(fillArgb),
+                DockBg = VGrad(spec.PlateFillStops, ensureHitTest: true),
                 DockBorder = ArgbBrush(spec.HairlineArgb),
                 RimTop = rimTop,
                 RimBottom = rimBottom,
-                PlateRim = VGrad(rimTop, rimBottom),
+                PlateRim = VGrad(spec.RimStops),
                 TileBg = ArgbBrush(spec.TileFillArgb),
                 TileBorder = null,
                 TileHover = ArgbBrush(spec.TileHoverArgb),
@@ -69,11 +68,16 @@ namespace KutiDock
             return b;
         }
 
-        static LinearGradientBrush VGrad(Color top, Color bottom)
+        static LinearGradientBrush VGrad((double Offset, uint Argb)[] stops, bool ensureHitTest = false)
         {
-            var br = new LinearGradientBrush(
-                new GradientStopCollection { new(top, 0), new(bottom, 1) },
-                new Point(0, 0), new Point(0, 1));
+            bool anyAlpha = !ensureHitTest;
+            if (ensureHitTest)
+                foreach (var s in stops)
+                    if ((s.Argb >> 24) > 0) { anyAlpha = true; break; }
+            var col = new GradientStopCollection(stops.Length);
+            foreach (var (offset, argb) in stops)
+                col.Add(new GradientStop(FromArgb(anyAlpha ? argb : 0x01000000u), offset));
+            var br = new LinearGradientBrush(col, new Point(0, 0), new Point(0, 1));
             br.Freeze();
             return br;
         }

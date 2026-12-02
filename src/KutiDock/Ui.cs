@@ -189,14 +189,12 @@ namespace KutiDock
         /// Dock belirir/çekilir: tek bir yay ilerlemesi kaymayı ve saydamlığı sürer. Çekilirken imleç geri gelirse
         /// olduğu yerden geri döner (kesilebilir).
         /// </summary>
-        public static void Slide(Window w, FrameworkElement body, KutiDock.Core.DockEdge edge, bool show, Action done = null, double distance = 14)
+        public static void Slide(Window w, FrameworkElement body, KutiDock.Core.DockEdge edge, bool show, Action done = null, double distance = 14, Action<double, double> onOffset = null)
         {
             w.BeginAnimation(UIElement.OpacityProperty, null);
             var tt = body.RenderTransform as TranslateTransform ?? new TranslateTransform();
             body.RenderTransform = tt;
-            if (!Enabled) { tt.X = tt.Y = 0; w.Opacity = 1; done?.Invoke(); return; }
-            bool side = edge is KutiDock.Core.DockEdge.Sol or KutiDock.Core.DockEdge.Sag;
-            double off = distance * (edge is KutiDock.Core.DockEdge.Alt or KutiDock.Core.DockEdge.Sag ? 1 : -1);
+            if (!Enabled) { tt.X = tt.Y = 0; w.Opacity = 1; onOffset?.Invoke(0, 0); done?.Invoke(); return; }
             if (!Runs.TryGetValue(w, out var run))
             {
                 run = new SpringRun(show ? 0 : 1, null);
@@ -204,12 +202,21 @@ namespace KutiDock
             }
             run.Apply = p => // mesafe/kenar her çağrıda değişebilir
             {
-                double o = off * (1 - p);
-                if (side) { tt.X = o; tt.Y = 0; } else { tt.Y = o; tt.X = 0; }
+                var (dx, dy) = SlideMath.PlateOffsetDip(edge, p, distance);
+                tt.X = dx; tt.Y = dy;
                 w.Opacity = AppleMotion.SlideOpacity(p, distance > 20);
+                onOffset?.Invoke(dx, dy);
             };
             if (show && !w.IsVisible) run.Jump(0);
+            else run.Apply(run.Value);
             run.To(show ? 1 : 0, show ? AppleMotion.DockShow : AppleMotion.DockHide, () => { done?.Invoke(); if (!show) w.Opacity = 1; });
+        }
+
+        public static void ResetSlide(Window w)
+        {
+            if (!Runs.TryGetValue(w, out var run)) return;
+            run.Apply = null;
+            run.Jump(0);
         }
     }
 

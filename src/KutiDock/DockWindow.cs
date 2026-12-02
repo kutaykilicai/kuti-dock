@@ -34,6 +34,9 @@ namespace KutiDock
         IntPtr _hwnd;
         AppBar _appBar;
         bool _hiddenForFullscreen, _userHidden, _hiding, _autoHidden;
+        int _regW, _regH, _slideDx, _slideDy;
+        double _regR;
+        bool _sliding;
         // 1.6.3: kenarda saklanma (fare kenara gelince belirir)
         readonly DispatcherTimer _hoverTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
         readonly AutoHide _auto = new();
@@ -209,7 +212,7 @@ namespace KutiDock
                 string msg = !_theme.Blur
                     ? "Cam: opak (saydamlık kapalı)"
                     : acrylic
-                        ? $"Cam: Apple malzeme (akrilik, {(_theme.Dark ? "koyu" : "açık")})"
+                        ? $"Cam: Apple malzeme 1.7.8 (akrilik, {(_theme.Dark ? "koyu" : "açık")})"
                         : "Cam: akrilik yok, klasik bulanıklık";
                 if (msg != _lastBlurLog) { _lastBlurLog = msg; Log(msg); }
             }
@@ -261,7 +264,7 @@ namespace KutiDock
                 Native.SetWindowPos(_hwnd, IntPtr.Zero, (int)Math.Round(x), (int)Math.Round(y), 0, 0, Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
                 double f = _lastNatural > 0 ? Math.Min(1, ActualWidth / _lastNatural) : 1; // daralınca köşe yarıçapı da küçülür
                 int rr = (int)Math.Round(32 * _s.Settings.Scale * f * d.DpiScaleX);
-                Native.SetWindowRgn(_hwnd, Native.SmoothRectRgn((int)Math.Round(wpx) + 1, (int)Math.Round(hpx) + 1, rr / 2.0), true);
+                ApplyRegion((int)Math.Round(wpx) + 1, (int)Math.Round(hpx) + 1, rr / 2.0);
                 return;
             }
             var set = _s.Settings; double k = set.Scale, margin = 8;
@@ -285,7 +288,7 @@ namespace KutiDock
                     int rpx = (int)Math.Round(32 * k * dpi.DpiScaleX);
                     int aw = Native.GetWindowRect(_hwnd, out var wr) ? wr.Right - wr.Left : (int)Math.Round(w * dpi.DpiScaleX);
                     int ah = wr.Bottom - wr.Top > 0 ? wr.Bottom - wr.Top : (int)Math.Round(h * dpi.DpiScaleY);
-                    Native.SetWindowRgn(_hwnd, Native.SmoothRectRgn(aw + 1, ah + 1, rpx / 2.0), true);
+                    ApplyRegion(aw + 1, ah + 1, rpx / 2.0);
                     return;
                 }
             }
@@ -309,7 +312,16 @@ namespace KutiDock
             }
             // Bulanıklık dikdörtgen olmasın: pencere bölgesini yuvarlak köşeli yap
             int pw = (int)Math.Round(w * dpi.DpiScaleX), ph = (int)Math.Round(h * dpi.DpiScaleY), r = (int)Math.Round(32 * k * dpi.DpiScaleX);
-            Native.SetWindowRgn(_hwnd, Native.SmoothRectRgn(pw + 1, ph + 1, r / 2.0), true);
+            ApplyRegion(pw + 1, ph + 1, r / 2.0);
+        }
+
+        void ApplyRegion(int w, int h, double r)
+        {
+            _regW = w; _regH = h; _regR = r;
+            if (_hwnd == IntPtr.Zero || w <= 0 || h <= 0) return;
+            IntPtr rgn = _sliding ? Native.SlidRgn(w, h, r, _slideDx, _slideDy) : Native.SmoothRectRgn(w, h, r);
+            if (Native.SetWindowRgn(_hwnd, rgn, true) == 0 && rgn != IntPtr.Zero)
+                Native.DeleteObject(rgn);
         }
 
         void CheckFullscreen()
@@ -499,7 +511,7 @@ namespace KutiDock
                         Child = panel,
                         Background = _theme.DockBg is SolidColorBrush scb && scb.Color.A >= 32
                             ? _theme.DockBg
-                            : Theme.ArgbBrush(DockMaterial.For(_theme.Dark, false).PlateFillArgb),
+                            : Theme.ArgbBrush(DockMaterial.PopupFillArgb(_theme.Dark)),
                         BorderBrush = _theme.DockBorder ?? Theme.B(_theme.Dark ? "#26FFFFFF" : "#1F000000"),
                         BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14 * k),
                     },
@@ -532,6 +544,7 @@ namespace KutiDock
             _mon = monitor;
             _fullscreen = new Debounce(2, 8); _hiddenForFullscreen = false; // tam ekran durumu yeni monitör için yeniden ölçülür
             if (IsVisible) { _hiding = false; ResetZoom(); Hide(); }
+            _sliding = false; _slideDx = _slideDy = 0; Anim.ResetSlide(this);
             _auto.Reset(); _autoHidden = true;
             Place();
         }
@@ -554,6 +567,14 @@ namespace KutiDock
             bool show = !_userHidden && !_hiddenForFullscreen && !_autoHidden;
             // Kenarda saklanırken şerit tamamen dışarı kayar; diğer durumlarda kısa kayma
             double dist = AutoHideOn ? (DockLayout.Vertical(_s.Settings.Edge) ? ActualWidth : ActualHeight) + 8 : 14;
+            void OnOffset(double dx, double dy)
+            {
+                _sliding = true;
+                var dpi = VisualTreeHelper.GetDpi(this);
+                _slideDx = (int)Math.Round(dx * dpi.DpiScaleX);
+                _slideDy = (int)Math.Round(dy * dpi.DpiScaleY);
+                ApplyRegion(_regW, _regH, _regR);
+            }
             if (show && (!IsVisible || _hiding))
             {
                 _hiding = false;
@@ -561,7 +582,11 @@ namespace KutiDock
                 // Gizliyken monitör/çözünürlük/AppBar değişmiş olabilir: yerleşimi düzen bittikten sonra da tazele.
                 Place();
                 Dispatcher.BeginInvoke(new Action(Place), DispatcherPriority.Loaded);
-                Anim.Slide(this, _body, _s.Settings.Edge, true, null, dist);
+                Anim.Slide(this, _body, _s.Settings.Edge, true, () =>
+                {
+                    _sliding = false;
+                    ApplyRegion(_regW, _regH, _regR);
+                }, dist, OnOffset);
             }
             else if (!show && IsVisible && !_hiding)
             {
@@ -569,8 +594,8 @@ namespace KutiDock
                 ResetZoom(); // 1.6.27: büyümüş simgeler (ayrı katman) dock ile birlikte saklanır, ekranda takılı kalmaz
                 Anim.Slide(this, _body, _s.Settings.Edge, false, () =>
                 {
-                    if (_hiding) { _hiding = false; ResetZoom(); Hide(); }
-                }, dist);
+                    if (_hiding) { _hiding = false; _sliding = false; ResetZoom(); Hide(); }
+                }, dist, OnOffset);
             }
         }
 
