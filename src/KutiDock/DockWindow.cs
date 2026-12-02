@@ -24,7 +24,6 @@ namespace KutiDock
         readonly AlertEngine _alerts = new();
         readonly Action<string, string> _notify;
         Border _body;
-        GlassBackdrop _glass;
         /// <summary>1.6.10: şeridin gövdesi (kayma animasyonu bunun RenderTransform'unda; Genie hedefi bu ötelemeyi çıkarır).</summary>
         public FrameworkElement SlideBody => _body;
         /// <summary>1.6.27: dock tam görünür (saklanma kayması/solma yok): büyütme katmanı ancak o zaman çizilir.</summary>
@@ -85,12 +84,9 @@ namespace KutiDock
                 Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, new IntPtr(ex | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE));
                 _appBar = new AppBar(_hwnd);
             };
-            SizeChanged += (_, _) => { Place(); _glass?.UpdateSnapshot(); };
-            LocationChanged += (_, _) => _glass?.UpdateSnapshot();
-            LayoutUpdated += (_, _) => _glass?.UpdateSnapshot();
-            IsVisibleChanged += (_, _) => _glass?.UpdateSnapshot();
+            SizeChanged += (_, _) => Place();
             // Per-Monitor V2: başka DPI'lı ekrana geçince WPF pencereyi yeniden boyutlar; yer, yeni ölçekle tazelenir
-            DpiChanged += (_, _) => Dispatcher.BeginInvoke(new Action(() => { Place(); _glass?.UpdateSnapshot(); }), DispatcherPriority.Loaded);
+            DpiChanged += (_, _) => Dispatcher.BeginInvoke(new Action(Place), DispatcherPriority.Loaded);
             Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
             Build();
             _timer.Tick += (_, _) => Tick();
@@ -119,8 +115,6 @@ namespace KutiDock
         /// <summary>Ayar değişince tüm görünümü yeniden kurar.</summary>
         public void Build()
         {
-            _glass?.Dispose();
-            _glass = null;
             var set = _s.Settings;
             _theme = Theme.For(set.Style);
             double k = set.Scale;
@@ -179,7 +173,7 @@ namespace KutiDock
             else Content = _body;
             ApplyBlur();
             Refresh();
-            Dispatcher.BeginInvoke(new Action(() => { Place(); _glass?.UpdateSnapshot(); }), DispatcherPriority.Loaded);
+            Dispatcher.BeginInvoke(new Action(Place), DispatcherPriority.Loaded);
         }
 
         Border Body(UIElement child, double k, bool vertical)
@@ -188,6 +182,7 @@ namespace KutiDock
             {
                 CornerRadius = new CornerRadius(16 * k), Background = _theme.DockBg,
                 BorderBrush = _theme.DockBorder, BorderThickness = new Thickness(1), Child = child, ClipToBounds = true,
+                Rim = _theme.Glass ? _theme.PlateRim : null,
             };
             if (vertical) b.Width = 58 * k; else b.Height = 54 * k;
             if (_s.Settings.FullWidth && !vertical)
@@ -199,6 +194,7 @@ namespace KutiDock
         }
 
         bool _blurSubscribed;
+        string _lastBlurLog;
         void ApplyBlur()
         {
             if (_hwnd == IntPtr.Zero)
@@ -206,12 +202,17 @@ namespace KutiDock
                 if (!_blurSubscribed) { _blurSubscribed = true; SourceInitialized += (_, _) => ApplyBlur(); }
                 return;
             }
-            _glass?.Dispose();
-            _glass = null;
-            if (_theme.Glass && _body is SmoothPlate plate)
-                _glass = new GlassBackdrop(this, _hwnd, plate, _tiles, _theme, Log);
-            else
-                Native.SetBlur(_hwnd, _theme.Blur, _theme.AccentColor);
+            bool acrylic = Native.SetBlur(_hwnd, _theme.Blur, _theme.AccentColor);
+            if (_theme.Glass)
+            {
+                string msg = !_theme.Blur
+                    ? "Cam: opak (saydamlık kapalı)"
+                    : acrylic
+                        ? $"Cam: Apple malzeme (akrilik, {(_theme.Dark ? "koyu" : "açık")})"
+                        : "Cam: akrilik yok, klasik bulanıklık";
+                if (msg != _lastBlurLog) { _lastBlurLog = msg; Log(msg); }
+            }
+            else _lastBlurLog = null;
         }
 
         void OnUserPreferenceChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
@@ -220,7 +221,7 @@ namespace KutiDock
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (_theme == null || !_theme.Glass) return;
-                if (Native.SystemDark() != _theme.Dark) Build();
+                if (Native.SystemDark() != _theme.Dark || Native.SystemTransparencyEnabled() != _theme.Transparency) Build();
             }));
         }
 
@@ -495,7 +496,9 @@ namespace KutiDock
                     Child = new Border
                     {
                         Child = panel,
-                        Background = _theme.DockBg ?? Theme.B(_theme.Dark ? "#D91C1C1E" : "#D9F2F2F7"),
+                        Background = _theme.DockBg is SolidColorBrush scb && scb.Color.A >= 32
+                            ? _theme.DockBg
+                            : Theme.ArgbBrush(DockMaterial.For(_theme.Dark, false).PlateFillArgb),
                         BorderBrush = _theme.DockBorder ?? Theme.B(_theme.Dark ? "#26FFFFFF" : "#1F000000"),
                         BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14 * k),
                     },
@@ -557,19 +560,16 @@ namespace KutiDock
                 // Gizliyken monitör/çözünürlük/AppBar değişmiş olabilir: yerleşimi düzen bittikten sonra da tazele.
                 Place();
                 Dispatcher.BeginInvoke(new Action(Place), DispatcherPriority.Loaded);
-                _glass?.SetMoving(true);
-                Anim.Slide(this, _body, _s.Settings.Edge, true, () => _glass?.SetMoving(false), dist, () => _glass?.UpdateSnapshot());
+                Anim.Slide(this, _body, _s.Settings.Edge, true, null, dist);
             }
             else if (!show && IsVisible && !_hiding)
             {
                 _hiding = true;
                 ResetZoom(); // 1.6.27: büyümüş simgeler (ayrı katman) dock ile birlikte saklanır, ekranda takılı kalmaz
-                _glass?.SetMoving(true);
                 Anim.Slide(this, _body, _s.Settings.Edge, false, () =>
                 {
                     if (_hiding) { _hiding = false; ResetZoom(); Hide(); }
-                    _glass?.SetMoving(false);
-                }, dist, () => _glass?.UpdateSnapshot());
+                }, dist);
             }
         }
 
@@ -601,8 +601,6 @@ namespace KutiDock
         {
             Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             _timer.Stop(); _fsTimer.Stop(); _hoverTimer.Stop();
-            _glass?.Dispose();
-            _glass = null;
             if (_alertOwner == this) _alertOwner = null;
             _appBar?.Remove();
             base.OnClosed(e);

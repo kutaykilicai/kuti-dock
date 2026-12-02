@@ -1,5 +1,11 @@
 # Değişiklik günlüğü
 
+## 1.7.5 (2026-12-02)
+- **"Cam" stili için okunabilir Apple malzemesi (`DockMaterial` / `Theme` / `SmoothPlate` / `DockWindow`):**
+  - **Neden:** 1.7.4'teki CPU tabanlı Liquid Glass kırılma hattı arka planda aşırı saydam kalıp metin okunabilirliğini düşürüyor ve yakalama/işleme karmaşıklığı ekliyordu. Apple HIG doğrultusunda büyük ve metin ağırlıklı yüzeyler için daha kalın, okunabilir Regular malzeme yaklaşımına (yerel DWM akrilik bulanıklık + tek renk tonu + ince kenar parlaması) geçildi.
+  - **Sıfır ek CPU:** `GlassBackdrop`, `LiquidGlass` ve `WDA_EXCLUDEFROMCAPTURE` / `DwmFlush` / `BitBlt` yakalama iş parçacığı tamamen kaldırıldı. Arka plan bulanıklığı doğrudan yerel `Native.SetBlur` (ACCENT 4 akrilik; desteklenmiyorsa klasik bulanıklık) ile çizilir; `hata.log`a durum değişiminde tek satır yazılır.
+  - **Malzeme ve opak yedek:** Koyu kipte `rgb(30,30,32)` `%68` (`0xAD`) akrilik tonu ve açık metin (`#F5F5F7`), açık kipte `rgb(246,246,248)` `%75` (`0xBF`) akrilik tonu ve koyu metin (`#1C1C1E`), dışta ince çerçeve çizgisi ve içte `1,5 px` içeriden tek `Rim` kenar parlaması kullanılır. Windows "Saydamlık efektleri" kapalıyken (`EnableTransparency = 0`) akrilik kapatılır ve opak koyu (`#FF1E1E20`) / açık (`#FFECECEE`) dolguya geçilir.
+
 ## 1.7.4 (2026-12-01)
 - **"Cam" stili için gerçek Apple Liquid Glass (`LiquidGlass` / `LensMap` / `GlassBackdrop`):**
   - **Yöntem:** 1.7.3'teki Windows akrilik + düz gri kaplama/gren/çizgi katmanları kaldırıldı. Arka plan iş parçacığı (`CaptureSchedule`: gizliyken uykuda `-1`, kayarken `33 ms`, son 2 sn değişimde `66 ms`, durağan masaüstünde `250 ms`) kendi pencerelerimizi `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` ile geçici olarak gizleyip `DwmFlush` + `BitBlt` (`SRCCOPY`, `CAPTUREBLT` yok) ile plaka arkasını (`2*blur+2` px payla) yakalar ve hemen geri açar. Sağlama toplamı (`Checksum`) değişmediyse işleme ve `WritePixels` atlanır.

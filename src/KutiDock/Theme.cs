@@ -1,13 +1,15 @@
+using System.Windows;
 using System.Windows.Media;
 using KutiDock.Core;
 
 namespace KutiDock
 {
-    /// <summary>Dock stilleri. "Cam" Liquid Glass kullanır (GlassBackdrop), diğerleri düz renk.</summary>
+    /// <summary>Dock stilleri. "Cam" yerel akrilik + tek ton + kenar parlaması kullanır, diğerleri düz renk.</summary>
     internal sealed class Theme
     {
-        public Brush DockBg, DockBorder, TileBg, TileHover, TileBorder, Fg, FgDim, Track;
-        public bool Blur, Glass, Dark = true;
+        public Brush DockBg, DockBorder, PlateRim, TileBg, TileHover, TileBorder, Fg, FgDim, Track;
+        public Color RimTop, RimBottom;
+        public bool Blur, Glass, Dark = true, Transparency = true;
         public int AccentColor;
         public static readonly Brush Accent = B("#0A84FF"), Red = B("#FF453A"), Green = B("#30D158"), Orange = B("#FF9F0A"), White = B("#FFFFFF");
         public static readonly FontFamily Font = new("Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI");
@@ -27,20 +29,28 @@ namespace KutiDock
         static Theme Cam()
         {
             bool dark = Native.SystemDark();
+            bool transparency = Native.SystemTransparencyEnabled();
+            var spec = DockMaterial.For(dark, transparency);
+            uint fillArgb = (spec.PlateFillArgb >> 24) == 0 ? 0x01000000u : spec.PlateFillArgb;
+            Color rimTop = FromArgb(spec.RimTopArgb), rimBottom = FromArgb(spec.RimBottomArgb);
             return new Theme
             {
-                Blur = false,
+                Blur = spec.Acrylic,
                 Glass = true,
                 Dark = dark,
-                AccentColor = unchecked((int)0x40101012),
-                DockBg = null,
-                DockBorder = null,
-                TileBg = B("#01FFFFFF"),
+                Transparency = transparency,
+                AccentColor = unchecked((int)spec.AcrylicTintAbgr),
+                DockBg = ArgbBrush(fillArgb),
+                DockBorder = ArgbBrush(spec.HairlineArgb),
+                RimTop = rimTop,
+                RimBottom = rimBottom,
+                PlateRim = VGrad(rimTop, rimBottom),
+                TileBg = ArgbBrush(spec.TileFillArgb),
                 TileBorder = null,
-                TileHover = B("#14FFFFFF"),
-                Fg = B(dark ? "#FFF5F5F7" : "#FF1C1C1E"),
-                FgDim = B(dark ? "#99F5F5F7" : "#991C1C1E"),
-                Track = B(dark ? "#33FFFFFF" : "#1F000000"),
+                TileHover = ArgbBrush(spec.TileHoverArgb),
+                Fg = ArgbBrush(spec.FgArgb),
+                FgDim = ArgbBrush(spec.FgDimArgb),
+                Track = ArgbBrush(spec.TrackArgb),
             };
         }
 
@@ -49,6 +59,24 @@ namespace KutiDock
             DockBg = B(bg), DockBorder = B(border), TileBg = B(tile), TileHover = B(hover), TileBorder = B("#1FFFFFFF"),
             Fg = B("#FFF5F5F7"), FgDim = B("#99F5F5F7"), Track = B("#33FFFFFF"), Blur = blur,
         };
+
+        static Color FromArgb(uint argb) => Color.FromArgb((byte)(argb >> 24), (byte)(argb >> 16), (byte)(argb >> 8), (byte)argb);
+
+        public static SolidColorBrush ArgbBrush(uint argb)
+        {
+            var b = new SolidColorBrush(FromArgb(argb));
+            b.Freeze();
+            return b;
+        }
+
+        static LinearGradientBrush VGrad(Color top, Color bottom)
+        {
+            var br = new LinearGradientBrush(
+                new GradientStopCollection { new(top, 0), new(bottom, 1) },
+                new Point(0, 0), new Point(0, 1));
+            br.Freeze();
+            return br;
+        }
 
         public static SolidColorBrush B(string hex)
         {

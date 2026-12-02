@@ -15,11 +15,10 @@ namespace KutiDock.Tiles
         protected readonly double K; // ölçek
         public abstract string Id { get; }
         public virtual bool Wanted => true; // ör. pil yoksa pil kartı gizlenir
-        public bool IsCard { get; }
 
         protected Tile(Services s, Theme t, bool card = true)
         {
-            S = s; T = t; K = s.Settings.Scale; IsCard = card;
+            S = s; T = t; K = s.Settings.Scale;
             Height = 48 * K;
             // Dikey dock (Sol/Sağ): kartlar alt alta, aralık dikeyde
             Margin = DockLayout.Vertical(s.Settings.Edge) ? new Thickness(0, 2 * K, 0, 2 * K) : new Thickness(2 * K, 0, 2 * K, 0);
