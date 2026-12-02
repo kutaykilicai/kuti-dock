@@ -276,7 +276,7 @@ public class FloatingDefaultsTests
     public void NewSettingsFloat()
     {
         var s = new Settings().Migrate();
-        Assert.False(s.ReserveSpace); Assert.False(s.FullWidth); Assert.Equal(8, s.Version);
+        Assert.False(s.ReserveSpace); Assert.False(s.FullWidth); Assert.Equal(9, s.Version);
         Assert.Equal(1, s.Widgets.IndexOf("search"));
     }
 
@@ -383,7 +383,7 @@ public class EverythingIpcTests
     {
         var s = new Settings { Version = 3, Widgets = new() { "start", "apps", "clock" } };
         s.Migrate();
-        Assert.Equal(new[] { "start", "search", "apps", "warp", "clock" }, s.Widgets);
+        Assert.Equal(new[] { "start", "search", "apps", "warp", "buds", "clock" }, s.Widgets);
         s.Widgets.Remove("search"); s.Migrate();   // kullanıcı kapatırsa geri gelmez
         Assert.DoesNotContain("search", s.Widgets);
     }
@@ -497,8 +497,8 @@ public class MigrationTests
         File.WriteAllText(p, "{\"Style\":\"Siyah\",\"AiSource\":\"ClaudeCode\",\"IcsUrls\":[\"x\"],\"Widgets\":[\"start\",\"apps\",\"ai\",\"media\",\"volume\",\"screentime\",\"calendar\",\"battery\",\"clock\"]}");
         var s = Settings.Load(p);
         Assert.Equal(DockStyle.Siyah, s.Style);
-        Assert.Equal(new[] { "start", "search", "apps", "ai", "volume", "storage", "screenshot", "battery", "warp", "clock" }, s.Widgets);
-        Assert.Equal(8, s.Version);
+        Assert.Equal(new[] { "start", "search", "apps", "ai", "volume", "storage", "screenshot", "battery", "warp", "buds", "clock" }, s.Widgets);
+        Assert.Equal(9, s.Version);
         // 1.1 dosyası tekrar taşınmaz: kullanıcı Depolama'yı kapattıysa geri gelmez
         s.Widgets.Remove("storage"); s.Save(p);
         Assert.DoesNotContain("storage", Settings.Load(p).Widgets);
@@ -717,7 +717,7 @@ public class V15Tests
     {
         var s = new Settings { Version = 4, AutoHideWindowsTaskbar = true, Widgets = new() { "start", "search", "network", "clock" } };
         s.Migrate();
-        Assert.Equal(new[] { "start", "search", "network", "warp", "clock" }, s.Widgets);
+        Assert.Equal(new[] { "start", "search", "network", "warp", "buds", "clock" }, s.Widgets);
         Assert.True(s.RemoveWindowsTaskbar);
         s.Widgets.Remove("warp"); s.RemoveWindowsTaskbar = false; s.Migrate();
         Assert.DoesNotContain("warp", s.Widgets); Assert.False(s.RemoveWindowsTaskbar);
@@ -737,7 +737,7 @@ public class V16Tests
         {
             var s = new Settings { Version = v, MacDock = true };
             s.Migrate();
-            Assert.False(s.MacDock); Assert.Equal(8, s.Version);
+            Assert.False(s.MacDock); Assert.Equal(9, s.Version);
             s.MacDock = true; s.Migrate();         // kullanıcı ayarlardan açarsa açık kalır
             Assert.True(s.MacDock);
         }
@@ -788,7 +788,7 @@ public class V163Tests
     {
         var s = new Settings { Version = 7, RemoveWindowsTaskbar = false, AutoHideDock = false };
         s.Migrate();
-        Assert.True(s.RemoveWindowsTaskbar); Assert.True(s.AutoHideDock); Assert.Equal(8, s.Version);
+        Assert.True(s.RemoveWindowsTaskbar); Assert.True(s.AutoHideDock); Assert.Equal(9, s.Version);
         s.AutoHideDock = false; s.Migrate();          // kullanıcı kapatırsa kapalı kalır
         Assert.False(s.AutoHideDock);
         var fresh = new Settings();
