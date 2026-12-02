@@ -51,7 +51,7 @@ public sealed class Settings
 
     public List<string> Widgets { get; set; } = new()
     {
-        "start", "search", "apps", "ai", "volume", "system", "network", "warp", "storage", "screenshot", "battery", "tray", "clock"
+        "start", "search", "apps", "ai", "volume", "system", "network", "warp", "buds", "storage", "screenshot", "battery", "tray", "clock"
     };
 
     /// <summary>Ayar dosyası sürümü (1.0'da alan yoktu = 0). 2 = Kuti Dock 1.1. Load() her zaman Migrate() çağırır.</summary>
@@ -59,6 +59,11 @@ public sealed class Settings
 
     // ShareX (boşsa otomatik bulunur)
     public string ShareXPath { get; set; } = "";
+
+    // Galaxy Buds (boşsa ayarlardan seçilir)
+    public string BudsAddress { get; set; } = "";
+    public string BudsName { get; set; } = "";
+    public bool BudsAdaptiveExperimental { get; set; } = false;
 
     // Hava durumu (varsayılan İstanbul)
     public string City { get; set; } = "İstanbul";
@@ -144,6 +149,16 @@ public sealed class Settings
             RemoveWindowsTaskbar = true;
             AutoHideDock = true;
             Version = 8;
+        }
+        if (Version < 9)
+        {
+            // 1.7.5: Galaxy Buds düğmesi WARP'tan sonra (yoksa saat'ten önce) eklenir
+            if (!Widgets.Contains("buds"))
+            {
+                int w = Widgets.IndexOf("warp"), c = Widgets.IndexOf("clock");
+                Widgets.Insert(w >= 0 ? w + 1 : c >= 0 ? c : Widgets.Count, "buds");
+            }
+            Version = 9;
         }
         return this;
     }

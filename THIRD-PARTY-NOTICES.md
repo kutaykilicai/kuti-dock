@@ -49,4 +49,14 @@ SOFTWARE.
 | [Vortice.Windows](https://github.com/amerkoleci/Vortice.Windows) 3.8.3 (Direct3D11, DirectComposition, D3DCompiler, DXGI) | GPU'da Genie efekti | MIT |
 | [SharpGen.Runtime](https://github.com/SharpGenTools/SharpGenTools) | Vortice'in COM bağlantısı | MIT |
 
+## ToothTray (yaklaşım)
+
+- Kaynak: ToothTray (BSD-2-Clause)
+- Kullanım: Kuti Dock'un Galaxy Buds kartında yönetici izni olmadan Bluetooth ses aygıtlarını bağlama/kesme **yaklaşımı** (`IMMDeviceEnumerator` → `IDeviceTopology` → `IConnector` → `IPart` → `IKsControl.KsProperty` ve `KSPROPSETID_BtAudio`).
+- Not: **Kod kopyalanmadı**; Kuti Dock için `src/KutiDock/Buds/BudsAudio.cs` içinde sıfırdan kendi COM interop kodumuzla uygulanmıştır.
+
+## Galaxy Buds protokolü
+
+- Galaxy Buds RFCOMM çerçeve biçimi, CRC-16/XMODEM doğrulaması ve durum/komut ayrıştırıcısı (`src/KutiDock.Core/Buds/`) kamuya açık protokol notlarındaki teknik gerçeklerden sıfırdan (clean-room) uygulanmıştır; üçüncü taraf GPLv3 kaynak kodu incelenmemiş ve kopyalanmamıştır.
+
 macOS ve Dock, Apple Inc.'in ticari markalarıdır; Windows, Microsoft'un ticari markasıdır. Kuti Dock bu şirketlerle bağlantılı değildir.

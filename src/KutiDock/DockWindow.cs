@@ -136,6 +136,7 @@ namespace KutiDock
                     "system" => new SystemTile(_s, _theme),
                     "network" => new NetworkTile(_s, _theme),
                     "warp" => new WarpTile(_s, _theme),
+                    "buds" => new BudsTile(_s, _theme, _openSettings),
                     "storage" => new StorageTile(_s, _theme),
                     "screenshot" => new ScreenshotTile(_s, _theme),
                     "battery" => new BatteryTile(_s, _theme),

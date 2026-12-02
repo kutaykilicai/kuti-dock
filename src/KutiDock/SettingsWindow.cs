@@ -23,6 +23,7 @@ namespace KutiDock
         {
             ("start", "Başlat düğmesi"), ("search", "Ara (Windows araması; ayarda Everything)"), ("apps", "Uygulamalar (sabitlenenler + açık pencereler)"), ("ai", "Limitler (Grok Bot; tıklayınca Cursor)"),
             ("volume", "Ses"), ("system", "Sistem (CPU / RAM / GPU)"), ("network", "Ağ hızı"), ("warp", "Cloudflare WARP bağlan / kes"),
+            ("buds", "Galaxy Buds (bağla / kes, pil, ses modu)"),
             ("storage", "Depolama (disk boş alanı)"), ("screenshot", "Ekran görüntüsü (ShareX)"), ("battery", "Pil (yalnızca dizüstü)"), ("tray", "Gizli tepsi simgeleri (^)"), ("clock", "Saat, tarih ve hava durumu"),
         };
 
@@ -152,6 +153,9 @@ namespace KutiDock
             var shot = Card(p, "Ekran görüntüsü (ShareX)");
             shot.Children.Add(new TextBlock { Text = "Boş bırakırsan ShareX.exe otomatik bulunur (Program Files, kullanıcı klasörü, kayıt defteri).", Foreground = Brush("#9A9AA0"), TextWrapping = TextWrapping.Wrap });
             shot.Children.Add(TextField("ShareX.exe yolu", _s.ShareXPath, v => _s.ShareXPath = v));
+
+            // Galaxy Buds
+            BudsSettingsCard(p);
 
             // Uyarılar
             var al = Card(p, "Akıllı uyarılar");
@@ -331,6 +335,148 @@ namespace KutiDock
             DockPanel.SetDock(tb, Dock.Right); d.Children.Add(tb);
             d.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
             return d;
+        }
+
+        sealed record BudsChoice(string Address, string Name, string Display)
+        {
+            public override string ToString() => Display;
+        }
+
+        void BudsSettingsCard(Panel parent)
+        {
+            var buds = Card(parent, "Galaxy Buds");
+            buds.Children.Add(Label("Eşleştirilmiş Bluetooth aygıtı"));
+
+            var combo = new ComboBox { MinWidth = 260, VerticalAlignment = VerticalAlignment.Center };
+            StyleBudsCombo(combo);
+            var refresh = new Button { Content = "Yenile", Margin = new Thickness(8, 0, 0, 0) };
+            var row = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+            DockPanel.SetDock(refresh, Dock.Right);
+            row.Children.Add(refresh);
+            row.Children.Add(combo);
+            buds.Children.Add(row);
+
+            var status = new TextBlock { Text = "Eşleştirilmiş aygıtlar yükleniyor…", Foreground = Brush("#9A9AA0"), FontSize = 11, Margin = new Thickness(0, 2, 0, 4) };
+            buds.Children.Add(status);
+            buds.Children.Add(Toggle("Uyarlanabilir gürültü denetimi (deneysel)", _s.BudsAdaptiveExperimental, v => _s.BudsAdaptiveExperimental = v));
+
+            bool loading = false;
+            bool closed = false;
+            Closed += (_, _) => closed = true;
+            var choices = new List<BudsChoice>();
+
+            void Populate(List<KutiDock.Core.Buds.BudsPairedDevice> paired)
+            {
+                if (closed) return;
+                loading = true;
+                try
+                {
+                    choices.Clear();
+                    choices.Add(new BudsChoice("", "", "Seçilmedi"));
+                    foreach (var d in paired)
+                        choices.Add(new BudsChoice(d.AddressText, d.Name, $"{d.Name} ({d.AddressText}){(d.Connected ? " · Bağlı" : "")}"));
+
+                    if (!string.IsNullOrWhiteSpace(_s.BudsAddress)
+                        && !choices.Any(c => string.Equals(c.Address, _s.BudsAddress, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var label = string.IsNullOrWhiteSpace(_s.BudsName) ? _s.BudsAddress : _s.BudsName;
+                        choices.Add(new BudsChoice(_s.BudsAddress, _s.BudsName ?? "", $"{label} ({_s.BudsAddress}) · listede yok"));
+                    }
+
+                    combo.Items.Clear();
+                    foreach (var c in choices) combo.Items.Add(c);
+                    int idx = choices.FindIndex(c => string.Equals(c.Address, _s.BudsAddress ?? "", StringComparison.OrdinalIgnoreCase));
+                    combo.SelectedIndex = idx >= 0 ? idx : 0;
+                    status.Text = paired.Count == 0
+                        ? "Eşleştirilmiş Bluetooth aygıtı bulunamadı."
+                        : $"{paired.Count} eşleştirilmiş aygıt bulundu.";
+                }
+                finally
+                {
+                    loading = false;
+                }
+            }
+
+            combo.SelectionChanged += (_, _) =>
+            {
+                if (loading || combo.SelectedIndex < 0 || combo.SelectedIndex >= choices.Count) return;
+                var sel = choices[combo.SelectedIndex];
+                _s.BudsAddress = sel.Address;
+                _s.BudsName = sel.Name;
+            };
+
+            async System.Threading.Tasks.Task LoadAsync()
+            {
+                refresh.IsEnabled = false;
+                status.Text = "Eşleştirilmiş aygıtlar yükleniyor…";
+                List<KutiDock.Core.Buds.BudsPairedDevice> paired;
+                try { paired = await System.Threading.Tasks.Task.Run(KutiDock.Buds.BudsDevices.ListPaired); }
+                catch (Exception) { paired = new(); }
+                if (closed) return;
+                Populate(paired);
+                refresh.IsEnabled = true;
+            }
+
+            refresh.Click += (_, _) => _ = LoadAsync();
+            _ = LoadAsync();
+        }
+
+        static void StyleBudsCombo(ComboBox combo)
+        {
+            try
+            {
+                const string itemXaml = @"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ComboBoxItem'>
+  <Setter Property='Foreground' Value='#F5F5F7'/>
+  <Setter Property='Background' Value='Transparent'/>
+  <Setter Property='Padding' Value='10,6'/>
+  <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ComboBoxItem'>
+    <Border x:Name='b' Background='{TemplateBinding Background}' CornerRadius='6' Padding='{TemplateBinding Padding}'>
+      <ContentPresenter/>
+    </Border>
+    <ControlTemplate.Triggers>
+      <Trigger Property='IsHighlighted' Value='True'><Setter TargetName='b' Property='Background' Value='#0A84FF'/></Trigger>
+      <Trigger Property='IsSelected' Value='True'><Setter TargetName='b' Property='Background' Value='#330A84FF'/></Trigger>
+    </ControlTemplate.Triggers>
+  </ControlTemplate></Setter.Value></Setter>
+</Style>";
+                const string comboXaml = @"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ComboBox'>
+  <Setter Property='Foreground' Value='#F5F5F7'/>
+  <Setter Property='Background' Value='#2A2A2E'/>
+  <Setter Property='BorderBrush' Value='#3A3A40'/>
+  <Setter Property='Padding' Value='10,6'/>
+  <Setter Property='Cursor' Value='Hand'/>
+  <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ComboBox'>
+    <Grid>
+      <ToggleButton Focusable='False' IsChecked='{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}' ClickMode='Press'>
+        <ToggleButton.Template><ControlTemplate TargetType='ToggleButton'>
+          <Border x:Name='b' CornerRadius='8' Background='#2A2A2E' BorderBrush='#3A3A40' BorderThickness='1' Padding='10,6'>
+            <Path HorizontalAlignment='Right' Data='M0,0L4,4L8,0' Stroke='#9A9AA0' StrokeThickness='1.5' VerticalAlignment='Center'/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='b' Property='BorderBrush' Value='#5A5A62'/></Trigger>
+            <Trigger Property='IsChecked' Value='True'><Setter TargetName='b' Property='BorderBrush' Value='#0A84FF'/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate></ToggleButton.Template>
+      </ToggleButton>
+      <ContentPresenter IsHitTestVisible='False' Content='{TemplateBinding SelectionBoxItem}' ContentTemplate='{TemplateBinding SelectionBoxItemTemplate}' Margin='10,6,26,6' VerticalAlignment='Center' HorizontalAlignment='Left'/>
+      <Popup IsOpen='{TemplateBinding IsDropDownOpen}' Placement='Bottom' AllowsTransparency='True' Focusable='False' PopupAnimation='Fade'>
+        <Border Margin='0,4,0,0' MinWidth='{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}' MaxHeight='260' Background='#222226' BorderBrush='#3A3A40' BorderThickness='1' CornerRadius='10' Padding='4'>
+          <ScrollViewer VerticalScrollBarVisibility='Auto'><ItemsPresenter/></ScrollViewer>
+        </Border>
+      </Popup>
+    </Grid>
+  </ControlTemplate></Setter.Value></Setter>
+</Style>";
+                combo.ItemContainerStyle = (Style)System.Windows.Markup.XamlReader.Parse(itemXaml);
+                combo.Style = (Style)System.Windows.Markup.XamlReader.Parse(comboXaml);
+            }
+            catch (Exception)
+            {
+                var tb = new Style(typeof(TextBlock));
+                tb.Setters.Add(new Setter(TextBlock.ForegroundProperty, Brushes.Black));
+                combo.Resources[typeof(TextBlock)] = tb;
+                combo.Foreground = Brushes.Black;
+            }
         }
     }
 }
