@@ -1,5 +1,10 @@
 # Değişiklik günlüğü
 
+## 1.7.6 — 2026-12-02
+
+- 1.7.5 cam (okunabilir Apple malzemesi) ile Galaxy Buds 3 Pro düğmesi birleştirildi: tek tık bağla/kes, pil ve ses modu paneli, resmi uygulama SPP kanalını tutuyorsa nazik durum.
+- Cam: 1.7.5'teki yerel akrilik + tek ton + ince kenar korundu.
+
 ## 1.7.5 (2026-12-02)
 - **"Cam" stili için okunabilir Apple malzemesi (`DockMaterial` / `Theme` / `SmoothPlate` / `DockWindow`):**
   - **Neden:** 1.7.4'teki CPU tabanlı Liquid Glass kırılma hattı arka planda aşırı saydam kalıp metin okunabilirliğini düşürüyor ve yakalama/işleme karmaşıklığı ekliyordu. Apple HIG doğrultusunda büyük ve metin ağırlıklı yüzeyler için daha kalın, okunabilir Regular malzeme yaklaşımına (yerel DWM akrilik bulanıklık + tek renk tonu + ince kenar parlaması) geçildi.
