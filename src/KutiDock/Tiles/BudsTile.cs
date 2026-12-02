@@ -31,7 +31,7 @@ namespace KutiDock.Tiles
         Window _ownerWindow;
         DateTime _nextPoll = DateTime.MinValue;
         bool _pollBusy, _actionBusy, _disconnecting, _disposed;
-        bool _audioFound, _audioConnected, _ringing;
+        bool _audioFound, _audioConnected, _ringing, _lastDisconnectFailed;
         BudsSppState _sppState = BudsSppState.Disconnected;
         BudsStatus _status = BudsStatus.Empty;
 
@@ -138,6 +138,7 @@ namespace KutiDock.Tiles
                 if (_disposed) return;
                 _audioFound = st.Found;
                 _audioConnected = st.Connected;
+                if (!_audioConnected) _lastDisconnectFailed = false;
                 if (!st.Connected) _ringing = false;
                 _spp.SetTarget(addr, st.Connected);
                 Render();
@@ -250,14 +251,17 @@ namespace KutiDock.Tiles
             if (!TryConfiguredDevice(out ulong addr, out string name)) return;
             _actionBusy = true;
             _disconnecting = true;
+            _lastDisconnectFailed = false;
             _ringing = false;
             if (_panel?.Popup != null) _panel.Popup.IsOpen = false;
-            _spp.SetTarget(addr, false);
+            _spp.SetTarget(addr, false); // SPP soketini önce kapat
             Render();
             try
             {
-                await Task.Run(() => _audio.Disconnect(addr, name));
-                await Task.Delay(700);
+                await Task.Delay(200);
+                bool ok = await Task.Run(() => _audio.Disconnect(addr, name));
+                await Task.Delay(400);
+                _lastDisconnectFailed = !ok;
             }
             catch (Exception) { }
             finally
@@ -283,7 +287,9 @@ namespace KutiDock.Tiles
             bool configured = TryConfiguredDevice(out _, out string name);
             string text = _disconnecting
                 ? "Kesiliyor…"
-                : BudsStatusFormat.TileStateText(configured, _audioFound, _actionBusy, _audioConnected, _sppState, _status);
+                : _lastDisconnectFailed && _audioConnected
+                    ? "Kesilemedi"
+                    : BudsStatusFormat.TileStateText(configured, _audioFound, _actionBusy, _audioConnected, _sppState, _status);
             _state.Text = text;
 
             if (!configured)
@@ -307,9 +313,11 @@ namespace KutiDock.Tiles
             string label = string.IsNullOrWhiteSpace(name) ? "Galaxy Buds" : name;
             ToolTip = !_audioFound
                 ? $"{label}: ses aygıtı bulunamadı"
-                : !_audioConnected
-                    ? $"{label}: Bağlı değil. Tıkla: bağlan"
-                    : $"{label}: {text}. Tıkla: denetim paneli";
+                : _lastDisconnectFailed && _audioConnected
+                    ? $"{label}: bağlantı kesilemedi"
+                    : !_audioConnected
+                        ? $"{label}: Bağlı değil. Tıkla: bağlan"
+                        : $"{label}: {text}. Tıkla: denetim paneli";
         }
 
         public void Dispose()

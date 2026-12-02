@@ -36,3 +36,15 @@ Aşağıdaki sabitler ve alan düzenleri `src/KutiDock.Core/Buds/BudsMsg.cs` ve 
 - **"Resmi uygulama bağlı" görünüyor**: Samsung Galaxy Buds resmi masaüstü uygulaması arka planda açıkken SPP RFCOMM denetim kanalını tek başına tutar. Pil ve gürültü denetimi için resmi uygulamayı kapatın; Kuti Dock kanalı 30 saniyede bir otomatik olarak yeniden dener. Ses bağla/kes düğmesi bu sırada da çalışır.
 - **Ses veya denetim kanalı bağlanmıyor (LE Audio)**: Windows 11 Bluetooth ayarlarında **LE Audio** açıksa kulaklık klasik A2DP/SPP yerine yalnızca LE Audio profiliyle bağlanabilir. Sorun yaşarsanız Windows *Ayarlar > Bluetooth ve cihazlar > Cihazlar* altından LE Audio'yu kapatıp kulaklığı yeniden bağlayın.
 - **Aygıt "Bulunamadı" veya listede yok**: Kulaklığın Windows ile eşleştirilmiş olduğundan emin olun; Ayarlar > Galaxy Buds içinde **Yenile** düğmesine basıp doğru aygıtı seçin.
+
+## 1.7.7 — bağlantıyı kesme
+
+Kasa'da 1.7.6'da paneldeki "Bağlantıyı kes" görünür bir etki üretmiyordu. İki neden bulundu:
+
+1. `IPart` COM arayüz kimliği yanlıştı (`…AA46-5D13F8FDB3A9` yerine resmi `AE2DE0E4-5BCA-4F2D-BF7E-8DC1C40AEC17`); `IConnector as IPart` her zaman boş dönüyordu ve KS komutu hiç gönderilmiyordu.
+2. Doğru kimlikle bile Kasa'da `IPart.Activate(IKsControl)` A2DP ve Hands-Free uç noktalarında `0x80004002` (E_NOINTERFACE) döndü; ToothTray tarzı `KSPROPERTY_ONESHOT_DISCONNECT` bu makinada uygulanamıyor.
+
+1.7.7 önce topolojideki tüm bağlayıcı ve alt birimlerde `IKsControl` arar, HRESULT'ları `hata.log`'a yazar; aygıt hâlâ bağlıysa `IOCTL_BTH_DISCONNECT_DEVICE` (`0x41000C`) ile Bluetooth radyo ACL bağlantısını koparır (yönetici izni gerekmez). Bu, A2DP + Hands-Free + SPP oturumlarını birlikte keser. Başarısız kalırsa döşemede "Kesilemedi" yazılır.
+
+Radyo koparması "true multipoint" değildir; yalnızca bu PC ile kulaklık arasındaki ACL'yi kapatır. Telefon ayrı bağlı kalabilir.
+

@@ -14,6 +14,9 @@ namespace KutiDock.Buds
     /// Bluetooth ses aygıtına yönetici izni olmadan Core Audio + KS özelliği (IKsControl.KsProperty) ile
     /// bağlanıp bağlantıyı keser. CoreAudio.cs'deki özel arayüzlere dokunulmaz; tüm COM arayüzleri burada
     /// bağımsız tanımlanır ve CoCreateInstance doğrudan arayüz olarak çağrılır.
+    /// IKsControl alınamazsa (Kasa'da görülen E_NOINTERFACE 0x80004002) süzgeç topolojisindeki
+    /// tüm bağlayıcı ve alt birimler taranır; kesme hâlâ başarısızsa IOCTL_BTH_DISCONNECT_DEVICE
+    /// ile radyo ACL koparması denenir.
     /// </summary>
     internal sealed class BudsAudio
     {
@@ -22,6 +25,12 @@ namespace KutiDock.Buds
         {
             lock (Reported) if (!Reported.Add(what + ":" + ex.GetType().Name)) return;
             try { RotatingLog.Append(Path.Combine(Services.DataDir, "hata.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} BudsSes {what}: {ex.GetType().Name}\n"); }
+            catch (Exception) { }
+        }
+
+        static void Log(string msg)
+        {
+            try { RotatingLog.Append(Path.Combine(Services.DataDir, "hata.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {msg}\n"); }
             catch (Exception) { }
         }
 
@@ -62,6 +71,8 @@ namespace KutiDock.Buds
         {
             [PreserveSig] int GetConnectorCount(out uint pCount);
             [PreserveSig] int GetConnector(uint nIndex, out IConnector ppConnector);
+            [PreserveSig] int GetSubunitCount(out uint pCount);
+            [PreserveSig] int GetSubunit(uint nIndex, out IPart ppPart);
         }
 
         [ComImport, Guid("9c2c4058-23f5-41de-877a-df3af236a09e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -75,7 +86,7 @@ namespace KutiDock.Buds
             [PreserveSig] int GetConnectedTo(out IConnector ppConTo);
         }
 
-        [ComImport, Guid("AE2DE0E4-5BCA-4F2D-AA46-5D13F8FDB3A9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        [ComImport, Guid("AE2DE0E4-5BCA-4F2D-BF7E-8DC1C40AEC17"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         interface IPart
         {
             [PreserveSig] int GetName([MarshalAs(UnmanagedType.LPWStr)] out string ppwstrName);
@@ -128,10 +139,11 @@ namespace KutiDock.Buds
         static PROPERTYKEY PkeyContainerId = new() { fmtid = new Guid("8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c"), pid = 2 };
         static PROPERTYKEY PkeyFriendlyName = new() { fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), pid = 14 };
 
-        readonly ComWorker _worker = new("Kuti Dock buds ses", 4000);
+        readonly ComWorker _worker = new("Kuti Dock buds ses", 8000);
         IMMDeviceEnumerator _en;
         ulong _cachedAddr;
         Guid _cachedContainerId;
+        int _ksFailLogs;
 
         T Run<T>(string what, Func<T> f, T fallback) =>
             _worker.Run(f, fallback, ex => { _en = null; Report(what, ex); });
@@ -156,11 +168,39 @@ namespace KutiDock.Buds
             return cid;
         }
 
-        public BudsAudioState Query(ulong address, string deviceName) => Run("Query", () =>
+        public BudsAudioState Query(ulong address, string deviceName) =>
+            Run("Query", () => QueryCore(address, deviceName), new BudsAudioState(false, false, 0));
+
+        public bool Connect(ulong address, string deviceName) =>
+            Run("Connect", () => SendOneShotCore(address, deviceName, disconnect: false), false);
+
+        /// <summary>
+        /// Önce KS ONESHOT_DISCONNECT (tüm bağlayıcı/alt birim), gerekirse (hâlâ bağlıysa)
+        /// IOCTL_BTH_DISCONNECT_DEVICE. Dönen değer: aygıt artık bağlı değil.
+        /// </summary>
+        public bool Disconnect(ulong address, string deviceName) => Run("Disconnect", () =>
+        {
+            bool ks = SendOneShotCore(address, deviceName, disconnect: true);
+            System.Threading.Thread.Sleep(300);
+            var st = QueryCore(address, deviceName);
+            Log($"Buds kes KS={(ks ? "ok" : "yok")} hâlâBağlı={st.Connected} uç={st.EndpointCount}");
+            if (BudsAudioPolicy.ShouldRadioDisconnect(ks, st.Connected))
+            {
+                bool radio = RadioDisconnect(address);
+                Log($"Buds radyo kes {(radio ? "ok" : "başarısız")} addr={BudsAddress.Format(address)}");
+                System.Threading.Thread.Sleep(450);
+                st = QueryCore(address, deviceName);
+                Log($"Buds kes sonrası bağlı={st.Connected}");
+            }
+            if (st.Connected)
+                Log($"Buds bağlantı kesilemedi addr={BudsAddress.Format(address)}");
+            return !st.Connected;
+        }, false);
+
+        BudsAudioState QueryCore(ulong address, string deviceName)
         {
             if (address == 0 && string.IsNullOrWhiteSpace(deviceName))
                 return new BudsAudioState(false, false, 0);
-
             var endpoints = ReadAllEndpoints(keepComDevices: false);
             try
             {
@@ -172,30 +212,33 @@ namespace KutiDock.Buds
             {
                 ReleaseAll(endpoints);
             }
-        }, new BudsAudioState(false, false, 0));
+        }
 
-        public bool Connect(ulong address, string deviceName) => SendOneShot(address, deviceName, disconnect: false);
-        public bool Disconnect(ulong address, string deviceName) => SendOneShot(address, deviceName, disconnect: true);
-
-        bool SendOneShot(ulong address, string deviceName, bool disconnect) => Run(disconnect ? "Disconnect" : "Connect", () =>
+        bool SendOneShotCore(ulong address, string deviceName, bool disconnect)
         {
             if (address == 0 && string.IsNullOrWhiteSpace(deviceName)) return false;
+            _ksFailLogs = 0;
 
             var endpoints = ReadAllEndpoints(keepComDevices: true);
             try
             {
                 var cid = ResolveContainerId(address);
                 var targetInfos = BudsMatching.FindTargetEndpoints(endpoints.Select(x => x.Info), cid, deviceName);
-                if (targetInfos.Count == 0) return false;
+                if (targetInfos.Count == 0)
+                {
+                    Log($"Buds {(disconnect ? "kes" : "bağla")}: uç nokta bulunamadı name={deviceName}");
+                    return false;
+                }
 
                 var targetIds = new HashSet<string>(targetInfos.Select(t => t.Id), StringComparer.OrdinalIgnoreCase);
                 bool anyOk = false;
+                string verb = disconnect ? "kes" : "bağla";
                 foreach (var entry in endpoints)
                 {
                     if (!targetIds.Contains(entry.Info.Id) || entry.Device == null) continue;
                     try
                     {
-                        if (SendKsProperty(entry.Device, disconnect ? KsPropertyOneshotDisconnect : KsPropertyOneshotReconnect))
+                        if (SendKsProperty(entry.Device, disconnect ? KsPropertyOneshotDisconnect : KsPropertyOneshotReconnect, verb))
                             anyOk = true;
                     }
                     catch (Exception ex)
@@ -209,50 +252,166 @@ namespace KutiDock.Buds
             {
                 ReleaseAll(endpoints);
             }
-        }, false);
+        }
 
-        static bool SendKsProperty(IMMDevice dev, uint propertyId)
+        bool SendKsProperty(IMMDevice dev, uint propertyId, string verb)
         {
-            object topoObj = null, ksObj = null;
+            object topoObj = null;
             IDeviceTopology topo = null;
-            IConnector conn = null, connectedTo = null;
-            IPart part = null;
-            IKsControl ks = null;
             try
             {
                 var iidTopo = IidDeviceTopology;
-                if (dev.Activate(ref iidTopo, ClsCtxInprocServer, IntPtr.Zero, out topoObj) != 0 || topoObj is not IDeviceTopology t)
+                int hrTopo = dev.Activate(ref iidTopo, ClsCtxInprocServer, IntPtr.Zero, out topoObj);
+                if (hrTopo != 0 || topoObj is not IDeviceTopology t)
+                {
+                    Log($"Buds {verb}: Activate(IDeviceTopology) hr=0x{hrTopo:X8}");
                     return false;
+                }
                 topo = t;
-                if (topo.GetConnector(0, out conn) != 0 || conn == null) return false;
-                if (conn.GetConnectedTo(out connectedTo) != 0 || connectedTo == null) return false;
-                part = connectedTo as IPart;
-                if (part == null) return false;
+                return TrySendOnTopology(topo, propertyId, verb, new HashSet<string>(StringComparer.OrdinalIgnoreCase), 0);
+            }
+            finally
+            {
+                ReleaseCom(topo);
+                ReleaseCom(topoObj);
+            }
+        }
 
+        bool TrySendOnTopology(IDeviceTopology topo, uint propertyId, string verb, HashSet<string> visited, int depth)
+        {
+            if (topo == null || depth > 4) return false;
+            bool any = false;
+
+            if (topo.GetConnectorCount(out uint nConn) == 0)
+            {
+                for (uint i = 0; i < nConn; i++)
+                {
+                    IConnector conn = null, other = null;
+                    IDeviceTopology otherTopo = null;
+                    try
+                    {
+                        if (topo.GetConnector(i, out conn) != 0 || conn == null) continue;
+                        if (TrySendOnPart(conn as IPart, propertyId, verb, "connector"))
+                            any = true;
+
+                        conn.IsConnected(out bool connected);
+                        if (!connected) continue;
+                        if (conn.GetConnectedTo(out other) != 0 || other == null) continue;
+
+                        var part = other as IPart;
+                        if (TrySendOnPart(part, propertyId, verb, "connected"))
+                            any = true;
+
+                        if (part != null && part.GetTopologyObject(out otherTopo) == 0 && otherTopo != null)
+                        {
+                            string key = "d" + depth + "c" + i;
+                            try { part.GetGlobalId(out key); } catch (Exception) { }
+                            if (!string.IsNullOrEmpty(key) && visited.Add(key))
+                            {
+                                if (TrySendOnTopology(otherTopo, propertyId, verb, visited, depth + 1))
+                                    any = true;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        ReleaseCom(otherTopo);
+                        ReleaseCom(other);
+                        ReleaseCom(conn);
+                    }
+                }
+            }
+
+            try
+            {
+                if (topo.GetSubunitCount(out uint nSub) == 0)
+                {
+                    for (uint i = 0; i < nSub; i++)
+                    {
+                        IPart sub = null;
+                        try
+                        {
+                            if (topo.GetSubunit(i, out sub) != 0 || sub == null) continue;
+                            if (TrySendOnPart(sub, propertyId, verb, "subunit"))
+                                any = true;
+                        }
+                        finally { ReleaseCom(sub); }
+                    }
+                }
+            }
+            catch (Exception ex) { Report("GetSubunit", ex); }
+
+            return any;
+        }
+
+        bool TrySendOnPart(IPart part, uint propertyId, string verb, string where)
+        {
+            if (part == null) return false;
+            object ksObj = null;
+            IKsControl ks = null;
+            try
+            {
                 var iidKs = IidKsControl;
-                if (part.Activate(ClsCtxInprocServer, ref iidKs, out ksObj) != 0 || ksObj is not IKsControl k)
+                int hr = part.Activate(ClsCtxInprocServer, ref iidKs, out ksObj);
+                if (hr != 0 || ksObj is not IKsControl k)
+                {
+                    if (_ksFailLogs < 8)
+                    {
+                        _ksFailLogs++;
+                        Log($"Buds {verb}: Activate(IKsControl) hr=0x{hr:X8} where={where}");
+                    }
                     return false;
+                }
                 ks = k;
-
                 var prop = new KSPROPERTY
                 {
                     Set = KsPropSetIdBtAudio,
                     Id = propertyId,
                     Flags = KsPropertyTypeGet,
                 };
-                int hr = ks.KsProperty(ref prop, (uint)Marshal.SizeOf<KSPROPERTY>(), IntPtr.Zero, 0, out _);
-                return hr == 0;
+                int ksHr = ks.KsProperty(ref prop, (uint)Marshal.SizeOf<KSPROPERTY>(), IntPtr.Zero, 0, out _);
+                Log($"Buds {verb}: KsProperty hr=0x{ksHr:X8} where={where}");
+                return ksHr == 0;
             }
             finally
             {
                 ReleaseCom(ks);
                 ReleaseCom(ksObj);
-                ReleaseCom(part);
-                ReleaseCom(connectedTo);
-                ReleaseCom(conn);
-                ReleaseCom(topo);
-                ReleaseCom(topoObj);
             }
+        }
+
+        bool RadioDisconnect(ulong address)
+        {
+            var parms = new BluetoothFindRadioParams { dwSize = (uint)Marshal.SizeOf<BluetoothFindRadioParams>() };
+            IntPtr find = BluetoothFindFirstRadio(ref parms, out IntPtr radio);
+            if (find == IntPtr.Zero)
+            {
+                Log($"Buds radyo: BluetoothFindFirstRadio err={Marshal.GetLastWin32Error()}");
+                return false;
+            }
+            try
+            {
+                byte[] buf = BudsAudioPolicy.AddressToRadioBuffer(address);
+                do
+                {
+                    if (radio == IntPtr.Zero || radio == new IntPtr(-1)) continue;
+                    try
+                    {
+                        bool ok = DeviceIoControl(radio, IoctlBthDisconnectDevice, buf, (uint)buf.Length,
+                            IntPtr.Zero, 0, out _, IntPtr.Zero);
+                        int err = ok ? 0 : Marshal.GetLastWin32Error();
+                        Log($"Buds radyo: IOCTL_BTH_DISCONNECT_DEVICE {(ok ? "ok" : "err=" + err)} addr={BudsAddress.Format(address)}");
+                        if (ok) return true;
+                    }
+                    finally
+                    {
+                        CloseHandle(radio);
+                        radio = IntPtr.Zero;
+                    }
+                } while (BluetoothFindNextRadio(find, out radio));
+            }
+            finally { BluetoothFindRadioClose(find); }
+            return false;
         }
 
         sealed record EndpointEntry(AudioEndpointInfo Info, IMMDevice Device);
@@ -337,6 +496,27 @@ namespace KutiDock.Buds
                 PropVariantClear(ref v);
             }
         }
+
+        const uint IoctlBthDisconnectDevice = 0x41000C;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct BluetoothFindRadioParams { public uint dwSize; }
+
+        [DllImport("bthprops.cpl", SetLastError = true)]
+        static extern IntPtr BluetoothFindFirstRadio(ref BluetoothFindRadioParams pbtfrp, out IntPtr phRadio);
+
+        [DllImport("bthprops.cpl", SetLastError = true)]
+        static extern bool BluetoothFindNextRadio(IntPtr hFind, out IntPtr phRadio);
+
+        [DllImport("bthprops.cpl", SetLastError = true)]
+        static extern bool BluetoothFindRadioClose(IntPtr hFind);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(IntPtr hDevice, uint dwIoControlCode,
+            byte[] inBuffer, uint inSize, IntPtr outBuffer, uint outSize, out uint bytesReturned, IntPtr overlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool CloseHandle(IntPtr hObject);
 
         static void ReleaseAll(List<EndpointEntry> entries)
         {

@@ -1,5 +1,9 @@
 # Değişiklik günlüğü
 
+## 1.7.7 — 2026-12-02
+
+- Galaxy Buds "Bağlantıyı kes" düzeltmesi: IPart arayüz kimliği resmi IID ile düzeltildi; IKsControl tüm bağlayıcı ve alt birimlerde aranır; HRESULT'lar `hata.log`'a yazılır. KS başarısız olup aygıt hâlâ bağlıysa `IOCTL_BTH_DISCONNECT_DEVICE` ile radyo ACL koparması denenir. Başarısız kalırsa döşemede "Kesilemedi" görünür.
+
 ## 1.7.6 — 2026-12-02
 
 - 1.7.5 cam (okunabilir Apple malzemesi) ile Galaxy Buds 3 Pro düğmesi birleştirildi: tek tık bağla/kes, pil ve ses modu paneli, resmi uygulama SPP kanalını tutuyorsa nazik durum.
