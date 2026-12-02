@@ -7,7 +7,7 @@ namespace KutiDock
     /// <summary>Dock stilleri. "Cam" yerel akrilik + tek ton + kenar parlaması kullanır, diğerleri düz renk.</summary>
     internal sealed class Theme
     {
-        public Brush DockBg, DockBorder, PlateRim, TileBg, TileHover, TileBorder, Fg, FgDim, Track;
+        public Brush DockBg, SlideDockBg, DockBorder, PlateRim, TileBg, TileHover, TileBorder, Fg, FgDim, Track;
         public Color RimTop, RimBottom;
         public bool Blur, Glass, Dark = true, Transparency = true;
         public int AccentColor;
@@ -31,6 +31,8 @@ namespace KutiDock
             bool dark = Native.SystemDark();
             bool transparency = Native.SystemTransparencyEnabled();
             var spec = DockMaterial.For(dark, transparency);
+            var dockBg = VGrad(spec.PlateFillStops, ensureHitTest: true);
+            var slideBg = spec.Acrylic ? VGrad(DockMaterial.SlidePlateFillStops(spec), ensureHitTest: true) : dockBg;
             Color rimTop = FromArgb(spec.RimTopArgb), rimBottom = FromArgb(spec.RimBottomArgb);
             return new Theme
             {
@@ -39,7 +41,8 @@ namespace KutiDock
                 Dark = dark,
                 Transparency = transparency,
                 AccentColor = unchecked((int)spec.AcrylicTintAbgr),
-                DockBg = VGrad(spec.PlateFillStops, ensureHitTest: true),
+                DockBg = dockBg,
+                SlideDockBg = slideBg,
                 DockBorder = ArgbBrush(spec.HairlineArgb),
                 RimTop = rimTop,
                 RimBottom = rimBottom,

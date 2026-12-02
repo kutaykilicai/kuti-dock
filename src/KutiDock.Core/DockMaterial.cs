@@ -84,18 +84,44 @@ public static class DockMaterial
         return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     }
 
-    /// <summary>Yarı saydam ARGB rengini opak RGB arka planın üzerine Porter-Duff SourceOver ile bindirir.</summary>
-    public static uint Over(uint fgArgb, uint bgRgb)
+    /// <summary>Yarı saydam ARGB rengini başka bir ARGB renginin üzerine Porter-Duff SourceOver ile bindirir (çıktı alfası korunur).</summary>
+    public static uint OverArgb(uint fgArgb, uint bgArgb)
     {
-        double a = ((fgArgb >> 24) & 0xFF) / 255.0;
+        double af = ((fgArgb >> 24) & 0xFF) / 255.0;
+        double ab = ((bgArgb >> 24) & 0xFF) / 255.0;
+        double aOut = af + ab * (1.0 - af);
+        if (aOut <= 0) return 0u;
         byte Blend(int shift)
         {
-            double f = (fgArgb >> shift) & 0xFF;
-            double b = (bgRgb >> shift) & 0xFF;
-            return (byte)Math.Clamp(Math.Round(f * a + b * (1.0 - a)), 0, 255);
+            double cf = (fgArgb >> shift) & 0xFF;
+            double cb = (bgArgb >> shift) & 0xFF;
+            double c = (cf * af + cb * ab * (1.0 - af)) / aOut;
+            return (byte)Math.Clamp(Math.Round(c), 0, 255);
         }
-        return 0xFF000000u | ((uint)Blend(16) << 16) | ((uint)Blend(8) << 8) | Blend(0);
+        byte a = (byte)Math.Clamp(Math.Round(aOut * 255.0), 0, 255);
+        return ((uint)a << 24) | ((uint)Blend(16) << 16) | ((uint)Blend(8) << 8) | Blend(0);
     }
+
+    /// <summary>
+    /// Kayma sırasında DWM akriliği geçici kapatıldığında WPF plaka dolgusunun akrilik tonuyla aynı görünümü ve
+    /// yarı saydamlığı koruması için akrilik tonu ile plaka gradyanını birleştirir.
+    /// </summary>
+    public static (double Offset, uint Argb)[] SlidePlateFillStops(DockMaterialSpec spec)
+    {
+        if (!spec.Acrylic || (spec.AcrylicTintAbgr >> 24) == 0) return spec.PlateFillStops;
+        uint tintArgb = AbgrToArgb(spec.AcrylicTintAbgr);
+        var stops = new (double Offset, uint Argb)[spec.PlateFillStops.Length];
+        for (int i = 0; i < stops.Length; i++)
+        {
+            var (offset, argb) = spec.PlateFillStops[i];
+            stops[i] = (offset, OverArgb(argb, tintArgb));
+        }
+        return stops;
+    }
+
+    /// <summary>Yarı saydam ARGB rengini opak RGB arka planın üzerine Porter-Duff SourceOver ile bindirir.</summary>
+    public static uint Over(uint fgArgb, uint bgRgb) =>
+        OverArgb(fgArgb, 0xFF000000u | (bgRgb & 0x00FFFFFFu));
 
     /// <summary>İki RGB rengi arasındaki WCAG kontrast oranı (1 .. 21).</summary>
     public static double Contrast(uint fgRgb, uint bgRgb)

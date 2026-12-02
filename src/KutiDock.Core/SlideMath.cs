@@ -27,4 +27,16 @@ public static class SlideMath
         double vh = Math.Max(0, height - Math.Abs(dy));
         return (vw * vh) / (width * height);
     }
+
+    /// <summary>1.7.8: Kayma anında DWM akriliği ve WPF plaka dolgusu için saf durum sonucu.</summary>
+    public readonly record struct SlideAppearance(bool BlurActive, bool UseSlideFill);
+
+    /// <summary>
+    /// 1.7.8: AllowsTransparency pencerelerde DWM akriliği kayarken ya da gizliyken sabit pencere bölgesinde hayalet
+    /// bırakabildiği için akrilik yalnızca kararlı görünür durumda açılır; kayarken WPF plaka dolgusu sürdürülür.
+    /// </summary>
+    public static SlideAppearance Backdrop(bool themeUsesBlur, bool shown, bool sliding, bool hiding) =>
+        !themeUsesBlur ? new(false, false)
+        : (!shown || sliding || hiding) ? new(false, true)
+        : new(true, false);
 }

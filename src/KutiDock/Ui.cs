@@ -189,12 +189,12 @@ namespace KutiDock
         /// Dock belirir/çekilir: tek bir yay ilerlemesi kaymayı ve saydamlığı sürer. Çekilirken imleç geri gelirse
         /// olduğu yerden geri döner (kesilebilir).
         /// </summary>
-        public static void Slide(Window w, FrameworkElement body, KutiDock.Core.DockEdge edge, bool show, Action done = null, double distance = 14, Action<double, double> onOffset = null)
+        public static void Slide(Window w, FrameworkElement body, KutiDock.Core.DockEdge edge, bool show, Action done = null, double distance = 14)
         {
             w.BeginAnimation(UIElement.OpacityProperty, null);
             var tt = body.RenderTransform as TranslateTransform ?? new TranslateTransform();
             body.RenderTransform = tt;
-            if (!Enabled) { tt.X = tt.Y = 0; w.Opacity = 1; onOffset?.Invoke(0, 0); done?.Invoke(); return; }
+            if (!Enabled) { tt.X = tt.Y = 0; w.Opacity = 1; done?.Invoke(); return; }
             if (!Runs.TryGetValue(w, out var run))
             {
                 run = new SpringRun(show ? 0 : 1, null);
@@ -205,7 +205,6 @@ namespace KutiDock
                 var (dx, dy) = SlideMath.PlateOffsetDip(edge, p, distance);
                 tt.X = dx; tt.Y = dy;
                 w.Opacity = AppleMotion.SlideOpacity(p, distance > 20);
-                onOffset?.Invoke(dx, dy);
             };
             if (show && !w.IsVisible) run.Jump(0);
             else run.Apply(run.Value);

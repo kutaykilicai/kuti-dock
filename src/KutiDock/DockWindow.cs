@@ -33,10 +33,10 @@ namespace KutiDock
         Theme _theme;
         IntPtr _hwnd;
         AppBar _appBar;
-        bool _hiddenForFullscreen, _userHidden, _hiding, _autoHidden;
-        int _regW, _regH, _slideDx, _slideDy;
-        double _regR;
-        bool _sliding;
+        bool _hiddenForFullscreen, _userHidden, _hiding, _autoHidden, _sliding;
+        bool _blurApplied;
+        int _blurAccent;
+        bool ShouldShow => !_userHidden && !_hiddenForFullscreen && !_autoHidden;
         // 1.6.3: kenarda saklanma (fare kenara gelince belirir)
         readonly DispatcherTimer _hoverTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
         readonly AutoHide _auto = new();
@@ -175,7 +175,14 @@ namespace KutiDock
                 Content = _fit;
             }
             else Content = _body;
-            ApplyBlur();
+            if (_hiding || _sliding)
+            {
+                _hiding = false; _sliding = false;
+                Anim.ResetSlide(this);
+                Opacity = 1;
+                if (!ShouldShow && IsVisible) Hide();
+            }
+            SyncBackdrop(refreshBlur: true);
             Refresh();
             Dispatcher.BeginInvoke(new Action(Place), DispatcherPriority.Loaded);
         }
@@ -199,14 +206,43 @@ namespace KutiDock
 
         bool _blurSubscribed;
         string _lastBlurLog;
-        void ApplyBlur()
+        void SyncBackdrop(bool refreshBlur = false)
         {
+            var want = SlideMath.Backdrop(_theme.Blur, ShouldShow, _sliding, _hiding);
+            if (_body != null)
+            {
+                var bg = want.UseSlideFill ? (_theme.SlideDockBg ?? _theme.DockBg) : _theme.DockBg;
+                if (!ReferenceEquals(_body.Background, bg)) _body.Background = bg;
+            }
             if (_hwnd == IntPtr.Zero)
             {
-                if (!_blurSubscribed) { _blurSubscribed = true; SourceInitialized += (_, _) => ApplyBlur(); }
+                if (!_blurSubscribed) { _blurSubscribed = true; SourceInitialized += (_, _) => SyncBackdrop(refreshBlur: true); }
                 return;
             }
-            bool acrylic = Native.SetBlur(_hwnd, _theme.Blur, _theme.AccentColor);
+            if (want.BlurActive)
+            {
+                if (refreshBlur || !_blurApplied || _blurAccent != _theme.AccentColor)
+                {
+                    bool acrylic = Native.SetBlur(_hwnd, true, _theme.AccentColor);
+                    _blurApplied = true;
+                    _blurAccent = _theme.AccentColor;
+                    LogBlur(acrylic);
+                }
+            }
+            else
+            {
+                if (_blurApplied || (refreshBlur && !_theme.Blur))
+                {
+                    Native.SetBlur(_hwnd, false);
+                    _blurApplied = false;
+                    _blurAccent = 0;
+                }
+                if (!_theme.Blur) LogBlur(false);
+            }
+        }
+
+        void LogBlur(bool acrylic)
+        {
             if (_theme.Glass)
             {
                 string msg = !_theme.Blur
@@ -317,9 +353,8 @@ namespace KutiDock
 
         void ApplyRegion(int w, int h, double r)
         {
-            _regW = w; _regH = h; _regR = r;
             if (_hwnd == IntPtr.Zero || w <= 0 || h <= 0) return;
-            IntPtr rgn = _sliding ? Native.SlidRgn(w, h, r, _slideDx, _slideDy) : Native.SmoothRectRgn(w, h, r);
+            IntPtr rgn = Native.SmoothRectRgn(w, h, r);
             if (Native.SetWindowRgn(_hwnd, rgn, true) == 0 && rgn != IntPtr.Zero)
                 Native.DeleteObject(rgn);
         }
@@ -544,8 +579,9 @@ namespace KutiDock
             _mon = monitor;
             _fullscreen = new Debounce(2, 8); _hiddenForFullscreen = false; // tam ekran durumu yeni monitör için yeniden ölçülür
             if (IsVisible) { _hiding = false; ResetZoom(); Hide(); }
-            _sliding = false; _slideDx = _slideDy = 0; Anim.ResetSlide(this);
+            _sliding = false; Anim.ResetSlide(this);
             _auto.Reset(); _autoHidden = true;
+            SyncBackdrop();
             Place();
         }
 
@@ -564,38 +600,41 @@ namespace KutiDock
 
         void UpdateVisibility()
         {
-            bool show = !_userHidden && !_hiddenForFullscreen && !_autoHidden;
+            bool show = ShouldShow;
             // Kenarda saklanırken şerit tamamen dışarı kayar; diğer durumlarda kısa kayma
             double dist = AutoHideOn ? (DockLayout.Vertical(_s.Settings.Edge) ? ActualWidth : ActualHeight) + 8 : 14;
-            void OnOffset(double dx, double dy)
-            {
-                _sliding = true;
-                var dpi = VisualTreeHelper.GetDpi(this);
-                _slideDx = (int)Math.Round(dx * dpi.DpiScaleX);
-                _slideDy = (int)Math.Round(dy * dpi.DpiScaleY);
-                ApplyRegion(_regW, _regH, _regR);
-            }
             if (show && (!IsVisible || _hiding))
             {
+                bool opening = !IsVisible;
                 _hiding = false;
-                if (!IsVisible) { Refresh(); Show(); }
+                _sliding = Anim.Enabled;
+                if (opening)
+                {
+                    Anim.ResetSlide(this);
+                    Opacity = Anim.Enabled ? 0 : 1;
+                    SyncBackdrop();
+                    Refresh();
+                    Show();
+                }
+                else SyncBackdrop();
                 // Gizliyken monitör/çözünürlük/AppBar değişmiş olabilir: yerleşimi düzen bittikten sonra da tazele.
                 Place();
                 Dispatcher.BeginInvoke(new Action(Place), DispatcherPriority.Loaded);
                 Anim.Slide(this, _body, _s.Settings.Edge, true, () =>
                 {
-                    _sliding = false;
-                    ApplyRegion(_regW, _regH, _regR);
-                }, dist, OnOffset);
+                    if (!_hiding) { _sliding = false; SyncBackdrop(); }
+                }, dist);
             }
             else if (!show && IsVisible && !_hiding)
             {
                 _hiding = true;
+                _sliding = Anim.Enabled;
                 ResetZoom(); // 1.6.27: büyümüş simgeler (ayrı katman) dock ile birlikte saklanır, ekranda takılı kalmaz
+                SyncBackdrop();
                 Anim.Slide(this, _body, _s.Settings.Edge, false, () =>
                 {
-                    if (_hiding) { _hiding = false; _sliding = false; ResetZoom(); Hide(); }
-                }, dist, OnOffset);
+                    if (_hiding) { _hiding = false; _sliding = false; ResetZoom(); Hide(); SyncBackdrop(); }
+                }, dist);
             }
         }
 

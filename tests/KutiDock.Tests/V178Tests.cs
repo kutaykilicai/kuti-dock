@@ -233,4 +233,83 @@ public class V178Tests
         Assert.Equal(0xFF123456u, DockMaterial.Over(0xFF123456u, 0xAABBCCu));
         Assert.Equal(0xFFAABBCCu, DockMaterial.Over(0x00123456u, 0xAABBCCu));
     }
+
+    [Fact]
+    public void OverArgb_PreservesAlphaAndCompositesTransparentLayers()
+    {
+        Assert.Equal(0u, DockMaterial.OverArgb(0x00112233u, 0x00445566u));
+        Assert.Equal(0xC2141822u, DockMaterial.OverArgb(0x00FFFFFFu, 0xC2141822u));
+        Assert.Equal(0xFF123456u, DockMaterial.OverArgb(0xFF123456u, 0xC2141822u));
+
+        uint top = DockMaterial.OverArgb(0x14FFFFFFu, 0xC2141822u);
+        Assert.True((top >> 24) >= 0xC2);
+        Assert.True((top & 0xFF) > 34); // beyaz üst parlama koyu tonu hafifçe aydınlatır
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SlidePlateFillStops_MatchAcrylicTintAndPreserveReadability(bool dark)
+    {
+        var spec = DockMaterial.For(dark, transparencyEnabled: true);
+        var slideStops = DockMaterial.SlidePlateFillStops(spec);
+
+        Assert.Equal(spec.PlateFillStops.Length, slideStops.Length);
+        uint tintAlpha = spec.AcrylicTintAbgr >> 24;
+        for (int i = 0; i < slideStops.Length; i++)
+        {
+            Assert.Equal(spec.PlateFillStops[i].Offset, slideStops[i].Offset);
+            Assert.True((slideStops[i].Argb >> 24) >= tintAlpha,
+                $"dark={dark} stop[{i}] alfası akrilik tonundan küçük kalmamalı");
+        }
+
+        // Orta durak (0x00FFFFFF) birebir akrilik tonu alfası/renginde olmalı
+        uint expectedMid = (tintAlpha << 24)
+            | ((spec.AcrylicTintAbgr & 0x000000FFu) << 16)
+            | (spec.AcrylicTintAbgr & 0x0000FF00u)
+            | ((spec.AcrylicTintAbgr & 0x00FF0000u) >> 16);
+        Assert.Equal(expectedMid, slideStops[1].Argb);
+
+        // Alt durak mavi yansımayı korumalı
+        byte bottomB = (byte)slideStops[^1].Argb;
+        byte bottomR = (byte)(slideStops[^1].Argb >> 16);
+        Assert.True(bottomB > bottomR);
+
+        // Opak yedekte PlateFillStops değişmeden dönmeli
+        var opaque = DockMaterial.For(dark, transparencyEnabled: false);
+        Assert.Equal(opaque.PlateFillStops, DockMaterial.SlidePlateFillStops(opaque));
+
+        // Kayma sırasında en kötü zemin üzerinde kontrast korunmalı
+        uint worstBackdrop = dark ? 0xFFFFFFFFu : 0xFF000000u;
+        uint slideMidOverBackdrop = DockMaterial.Over(slideStops[1].Argb, worstBackdrop);
+        uint tileBg = DockMaterial.Over(spec.TileFillArgb, slideMidOverBackdrop);
+        Assert.True(DockMaterial.Contrast(spec.FgArgb, tileBg) >= 7.0);
+        Assert.True(DockMaterial.Contrast(DockMaterial.Over(spec.FgDimArgb, tileBg), tileBg) >= 4.5);
+    }
+
+    [Fact]
+    public void SlideBackdrop_DisablesBlurWhileSlidingOrHidden_AndRestoresWhenSteady()
+    {
+        // Akrilik kapalı temalarda hiçbir durumda blur açılmaz ve kayma dolgusu gerekmez
+        foreach (bool shown in new[] { false, true })
+        foreach (bool sliding in new[] { false, true })
+        foreach (bool hiding in new[] { false, true })
+            Assert.Equal(new SlideMath.SlideAppearance(false, false), SlideMath.Backdrop(false, shown, sliding, hiding));
+
+        // Kararlı görünür: akrilik açık, normal saydam gradyan
+        Assert.Equal(new SlideMath.SlideAppearance(true, false), SlideMath.Backdrop(true, shown: true, sliding: false, hiding: false));
+
+        // Gizleme kayması başlar başlamaz: akrilik kapalı, yarı opak kayma dolgusu açık
+        Assert.Equal(new SlideMath.SlideAppearance(false, true), SlideMath.Backdrop(true, shown: false, sliding: true, hiding: true));
+
+        // Gizli (Hide sonrası / Show öncesi): akrilik kapalı kalır, kayma dolgusu hazır
+        Assert.Equal(new SlideMath.SlideAppearance(false, true), SlideMath.Backdrop(true, shown: false, sliding: false, hiding: false));
+
+        // Gösterme kayması sürerken: akrilik hâlâ kapalı
+        Assert.Equal(new SlideMath.SlideAppearance(false, true), SlideMath.Backdrop(true, shown: true, sliding: true, hiding: false));
+
+        // Animasyonsuz gizleme/gösterme: gizliyken kapalı, açılınca hemen açık
+        Assert.Equal(new SlideMath.SlideAppearance(false, true), SlideMath.Backdrop(true, shown: false, sliding: false, hiding: true));
+        Assert.Equal(new SlideMath.SlideAppearance(true, false), SlideMath.Backdrop(true, shown: true, sliding: false, hiding: false));
+    }
 }
