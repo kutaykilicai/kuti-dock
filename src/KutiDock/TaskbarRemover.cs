@@ -1,304 +1,529 @@
-// Görev çubuğunu kaldırma yöntemi Gravitone'dan uyarlanmıştır (Core/TaskbarReplacer.cs, Core/TaskbarState.cs, Core/Guard.cs):
-// https://github.com/lupanostefano/Gravitone — Copyright (c) 2026 Stefano Lupano — MIT Lisansı (THIRD-PARTY-NOTICES.md).
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
 using System.Windows.Threading;
+using KutiDock.Mac.Core;
+using Microsoft.Win32;
 
-namespace KutiDock
+namespace KutiDock;
+
+internal static class TaskbarRemover
 {
-    /// <summary>
-    /// Windows görev çubuğunu dock çalışırken tamamen kaldırır: Explorer otomatik gizlemeye alınır (ekran alanını yalnızca
-    /// böyle bırakır), tüm görev çubuğu pencereleri gizlenir ve Explorer bir çubuğu gösterdiği an (Başlat, ekran değişimi)
-    /// olay kancasıyla geri gizlenir. Kullanıcının asıl durumu bir işaret dosyasında tutulur; dock kapanınca ya da çökünce
-    /// ayrı bir "bekçi" süreci görev çubuğunu geri getirir. Explorer yeniden başlatılmaz.
-    /// </summary>
-    internal static class TaskbarRemover
-    {
-        public const string GuardArg = "--gorev-cubugu-bekci";
-        const string Primary = "Shell_TrayWnd", Secondary = "Shell_SecondaryTrayWnd";
-        const uint EVENT_OBJECT_SHOW = 0x8002, WINEVENT_OUTOFCONTEXT = 0, WINEVENT_SKIPOWNPROCESS = 2;
-        const int OBJID_WINDOW = 0;
+	private delegate void WinEventProc(nint hook, uint ev, nint hwnd, int obj, int child, uint thread, uint time);
 
-        delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time);
-        [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc proc, uint pid, uint tid, uint flags);
-        [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
+	private sealed record Marker(int OriginalState, int OwnerPid);
 
-        sealed record Marker(int OriginalState, int OwnerPid);
-        static string MarkerPath => Path.Combine(Services.DataDir, "gorev-cubugu.json");
+	private sealed class MutexLock : IDisposable
+	{
+		private readonly Mutex _m;
 
-        static readonly WinEventProc Proc = OnShow; // yerel kod çağırır: canlı tutulmalı
-        static IntPtr _hook;
-        static DispatcherTimer _enforce;
-        static Process _guard;
-        static bool _active;
-        static int _suppress; // Başlat açılırken geçici gizleme (kaldırma kapalıyken)
+		private readonly bool _owned;
 
-        public static bool Active => _active;
+		public MutexLock(Mutex m)
+		{
+			_m = m;
+			try
+			{
+				_owned = m.WaitOne(TimeSpan.FromSeconds(5.0));
+			}
+			catch (AbandonedMutexException)
+			{
+				_owned = true;
+			}
+		}
 
-        public static void SetEnabled(bool on)
-        {
-            if (on == _active) return;
-            _active = on;
-            if (on)
-            {
-                Hide();
-                Hook();
-                _enforce ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-                _enforce.Tick -= Enforce; _enforce.Tick += Enforce;
-                _enforce.Start();
-                StartGuard();
-            }
-            else
-            {
-                _enforce?.Stop();
-                if (_suppress == 0) Unhook();
-                Restore(Environment.ProcessId);
-            }
-        }
+		public void Dispose()
+		{
+			if (_owned)
+			{
+				_m.ReleaseMutex();
+			}
+			_m.Dispose();
+		}
+	}
 
-        /// <summary>Önceki bir çalışma (çökme) görev çubuğunu gizli bıraktıysa geri getirir.</summary>
-        public static void RestoreOrphaned()
-        {
-            var m = ReadMarker();
-            if (m != null && !IsRunning(m.OwnerPid)) Restore(m.OwnerPid);
-        }
+	public const string GuardArg = "--gorev-cubugu-bekci";
 
-        /// <summary>
-        /// Dock'taki Başlat: yalnızca Başlat menüsü açılsın, görev çubuğu görünmesin. Başlat açık kaldığı sürece Explorer'ın
-        /// gösterdiği görev çubuğu anında gizlenir; menü kapanınca önceki görünürlük geri verilir.
-        /// </summary>
-        public static void OpenStart()
-        {
-            if (_active) { Native.PressKeys(Native.VK_LWIN); return; }
-            var wasVisible = new System.Collections.Generic.List<IntPtr>();
-            foreach (var h in Bars()) if (Native.IsWindowVisible(h)) { wasVisible.Add(h); Native.ShowWindow(h, Native.SW_HIDE); }
-            _suppress++;
-            Hook();
-            Native.PressKeys(Native.VK_LWIN);
-            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-            var started = DateTime.Now;
-            t.Tick += (_, _) =>
-            {
-                var el = DateTime.Now - started;
-                if (el < TimeSpan.FromMinutes(5) && (el < TimeSpan.FromSeconds(1) || StartIsOpen())) return; // Başlat hâlâ açık
-                t.Stop();
-                _suppress--;
-                if (_suppress == 0 && !_active) Unhook();
-                if (!_active) foreach (var h in wasVisible) Native.ShowWindow(h, Native.SW_SHOWNA);
-            };
-            t.Start();
-        }
+	private const string Primary = "Shell_TrayWnd";
 
-        public static bool Suppressing => _suppress > 0;
+	private const string Secondary = "Shell_SecondaryTrayWnd";
 
-        static bool StartIsOpen()
-        {
-            Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out uint pid);
-            try
-            {
-                using var p = Process.GetProcessById((int)pid);
-                return p.ProcessName is "StartMenuExperienceHost" or "SearchHost" or "SearchApp";
-            }
-            catch (Exception) { return false; }
-        }
+	private const uint EVENT_OBJECT_SHOW = 32770u;
 
-        static volatile bool _hideNow; // kanca iş parçacığı okur
-        static void OnShow(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time)
-        {
-            if (obj != OBJID_WINDOW || child != 0 || !_hideNow) return;
-            var c = Native.ClassName(hwnd);
-            if (c is Primary or Secondary) Native.ShowWindowAsync(hwnd, Native.SW_HIDE);
-        }
+	private const uint WINEVENT_OUTOFCONTEXT = 0u;
 
-        // 1.6.3: kanca kendi iş parçacığında. Arayüz meşgulken (tam ekrandan çıkış, dock animasyonu) bile Explorer'ın
-        // gösterdiği görev çubuğu aynı anda geri gizlenir: tam ekrandan çıkışta, Win tuşunda ve ekran değişiminde
-        // kısa süreli görünme olmaz. Tüm süreçler dinlenir ki Explorer yeniden başlayınca yeni çubuk da hemen gizlensin.
-        static Dispatcher _hookThread;
+	private const uint WINEVENT_SKIPOWNPROCESS = 2u;
 
-        static void Hook()
-        {
-            _hideNow = true;
-            if (_hook != IntPtr.Zero) return;
-            if (_hookThread == null)
-            {
-                var ready = new ManualResetEventSlim();
-                var t = new Thread(() => { _hookThread = Dispatcher.CurrentDispatcher; ready.Set(); Dispatcher.Run(); })
-                { IsBackground = true, Name = "Kuti Dock görev çubuğu" };
-                t.SetApartmentState(ApartmentState.STA);
-                t.Start();
-                ready.Wait(2000);
-            }
-            _hookThread?.Invoke(() =>
-            {
-                if (_hook == IntPtr.Zero)
-                    _hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, IntPtr.Zero, Proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-            });
-        }
+	private const int OBJID_WINDOW = 0;
 
-        static void Unhook()
-        {
-            _hideNow = false;
-            if (_hook == IntPtr.Zero) return;
-            var h = _hook; _hook = IntPtr.Zero;
-            _hookThread?.Invoke(() => UnhookWinEvent(h));
-        }
+	private static readonly WinEventProc Proc = OnShow;
 
-        static void Enforce(object sender, EventArgs e)
-        {
-            if (!_active) return;
-            var tray = Tray();
-            if (tray == IntPtr.Zero) return;
-            if ((GetState(tray) & Native.ABS_AUTOHIDE) == 0) Hide(); else HideBars();
-            if (_hook == IntPtr.Zero) Hook();
-            if (_guard == null || _guard.HasExited) StartGuard();
-        }
+	private static nint _hook;
 
-        static void Hide()
-        {
-            var tray = Tray();
-            if (tray == IntPtr.Zero) return;
-            using (Lock())
-            {
-                var m = ReadMarker();
-                if (m == null || m.OwnerPid != Environment.ProcessId)
-                    WriteMarker(new Marker(m?.OriginalState ?? GetState(tray), Environment.ProcessId)); // eski işaret asıl durumu tutar
-                if ((GetState(tray) & Native.ABS_AUTOHIDE) == 0) SetState(tray, Native.ABS_AUTOHIDE | Native.ABS_ALWAYSONTOP);
-            }
-            HideBars();
-        }
+	private static DispatcherTimer _enforce;
 
-        /// <summary>
-        /// Explorer'ın görev çubuğu. 1.6.3: menü çubuğunun tepsi hizmeti de bir Shell_TrayWnd açıp en üstte tutar; düz
-        /// FindWindow onu bulursa Explorer'ın çubuğu gizlenmez (1.6.2'de tam ekrandan çıkışta görünmesinin nedeni).
-        /// </summary>
-        static IntPtr Tray() => KutiDock.Mac.Core.TaskbarState.FindExplorerTray();
+	private static Process _guard;
 
-        static void HideBars() { foreach (var h in Bars()) if (Native.IsWindowVisible(h)) Native.ShowWindow(h, Native.SW_HIDE); }
+	private static bool _active;
 
-        static System.Collections.Generic.List<IntPtr> Bars()
-        {
-            var list = new System.Collections.Generic.List<IntPtr>();
-            var h = Tray();
-            if (h != IntPtr.Zero) list.Add(h);
-            h = IntPtr.Zero;
-            while ((h = Native.FindWindowEx(IntPtr.Zero, h, Secondary, null)) != IntPtr.Zero) list.Add(h);
-            return list;
-        }
+	private static int _suppress;
 
-        /// <summary>1.6.19: planlı yeniden başlatmada işareti yeni sürece devreder; bekçi eski süreç bitince çubuğu geri getirmez.</summary>
-        public static void TransferOwner(int newPid)
-        {
-            if (newPid <= 0) return;
-            using (Lock())
-            {
-                var m = ReadMarker();
-                if (m == null || m.OwnerPid != Environment.ProcessId) return;
-                WriteMarker(new Marker(m.OriginalState, newPid));
-            }
-        }
+	private static volatile bool _hideNow;
 
-        /// <summary>Kullanıcının görev çubuğu durumunu geri koyar ve tüm çubukları gösterir (yalnızca işaret o sürece aitse).</summary>
-        public static bool Restore(int ownerPid)
-        {
-            using (Lock())
-            {
-                var m = ReadMarker();
-                if (m == null || m.OwnerPid != ownerPid) return false;
-                var tray = Tray();
-                if (tray == IntPtr.Zero) return false; // Explorer yok: işaret kalsın, sonraki açılış düzeltir
-                SetState(tray, m.OriginalState);
-                PersistAutoHide((m.OriginalState & Native.ABS_AUTOHIDE) != 0);
-                foreach (var h in Bars()) Native.ShowWindow(h, Native.SW_SHOWNA);
-                try { File.Delete(MarkerPath); } catch (Exception) { }
-                return true;
-            }
-        }
+	private static Dispatcher _hookThread;
 
-        /// <summary>
-        /// Explorer otomatik gizleme durumunu bellekte tutar; kayıt defterine de yazılır ki geri verilen durum bir Explorer
-        /// yeniden başlangıcında kaybolmasın (StuckRects3\Settings, 8. bayt, bit 0).
-        /// </summary>
-        static void PersistAutoHide(bool autoHide)
-        {
-            try
-            {
-                using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\StuckRects3", true);
-                if (k?.GetValue("Settings") is not byte[] { Length: > 8 } s) return;
-                byte b = (byte)(autoHide ? s[8] | 1 : s[8] & ~1);
-                if (b == s[8]) return;
-                s[8] = b; k.SetValue("Settings", s, Microsoft.Win32.RegistryValueKind.Binary);
-            }
-            catch (Exception) { }
-        }
+	private static string MarkerPath => Path.Combine(Services.DataDir, "gorev-cubugu.json");
 
-        // ---- Bekçi: dock ölünce görev çubuğunu geri getiren ayrı süreç ----
-        static void StartGuard()
-        {
-            try
-            {
-                using var self = Process.GetCurrentProcess();
-                var psi = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
-                psi.ArgumentList.Add(GuardArg); psi.ArgumentList.Add(self.Id.ToString()); psi.ArgumentList.Add(self.StartTime.Ticks.ToString());
-                _guard = Process.Start(psi);
-            }
-            catch (Exception) { _guard = null; }
-        }
+	public static bool Active => _active;
 
-        /// <summary>Bekçi süreci: dock bitene kadar bekler, görev çubuğu gizli kaldıysa geri getirir. Pencere açmaz.</summary>
-        public static int RunGuard(string[] args)
-        {
-            if (args.Length < 3 || !int.TryParse(args[1], out int pid) || !long.TryParse(args[2], out long ticks)) return 1;
-            try { using var dock = Process.GetProcessById(pid); if (dock.StartTime.Ticks == ticks) dock.WaitForExit(); }
-            catch (Exception) { }
-            for (int i = 0; i < 60 && !Restore(pid); i++) // Explorer o an yoksa bir dakika dene
-            {
-                if (ReadMarker()?.OwnerPid != pid) break;
-                Thread.Sleep(1000);
-            }
-            return 0;
-        }
+	public static bool Suppressing => _suppress > 0;
 
-        static bool IsRunning(int pid)
-        {
-            try { using var p = Process.GetProcessById(pid); return p.ProcessName.Equals("KutiDock", StringComparison.OrdinalIgnoreCase); }
-            catch (Exception) { return false; }
-        }
+	[DllImport("user32.dll")]
+	private static extern nint SetWinEventHook(uint min, uint max, nint mod, WinEventProc proc, uint pid, uint tid, uint flags);
 
-        static int GetState(IntPtr tray) { var d = new Native.APPBARDATA { cbSize = Marshal.SizeOf<Native.APPBARDATA>(), hWnd = tray }; return (int)Native.SHAppBarMessage(Native.ABM_GETSTATE, ref d).ToUInt32(); }
-        static void SetState(IntPtr tray, int st) { var d = new Native.APPBARDATA { cbSize = Marshal.SizeOf<Native.APPBARDATA>(), hWnd = tray, lParam = new IntPtr(st) }; Native.SHAppBarMessage(Native.ABM_SETSTATE, ref d); }
+	[DllImport("user32.dll")]
+	private static extern bool UnhookWinEvent(nint hook);
 
-        static Marker ReadMarker()
-        {
-            try { return File.Exists(MarkerPath) ? JsonSerializer.Deserialize<Marker>(File.ReadAllText(MarkerPath)) : null; }
-            catch (Exception) { return null; }
-        }
+	public static void SetEnabled(bool on)
+	{
+		if (on == _active)
+		{
+			return;
+		}
+		_active = on;
+		if (on)
+		{
+			Hide();
+			Hook();
+			if (_enforce == null)
+			{
+				_enforce = new DispatcherTimer
+				{
+					Interval = TimeSpan.FromSeconds(1.0)
+				};
+			}
+			_enforce.Tick -= Enforce;
+			_enforce.Tick += Enforce;
+			_enforce.Start();
+			StartGuard();
+		}
+		else
+		{
+			_enforce?.Stop();
+			if (_suppress == 0)
+			{
+				Unhook();
+			}
+			Restore(Environment.ProcessId);
+		}
+	}
 
-        static void WriteMarker(Marker m)
-        {
-            try
-            {
-                Directory.CreateDirectory(Services.DataDir);
-                File.WriteAllText(MarkerPath + ".tmp", JsonSerializer.Serialize(m));
-                File.Move(MarkerPath + ".tmp", MarkerPath, true);
-            }
-            catch (Exception) { }
-        }
+	public static void RestoreOrphaned()
+	{
+		Marker marker = ReadMarker();
+		if (marker != null && !IsRunning(marker.OwnerPid))
+		{
+			Restore(marker.OwnerPid);
+		}
+	}
 
-        static IDisposable Lock() => new MutexLock(new Mutex(false, @"Local\KutiDock.GorevCubugu"));
+	public static void OpenStart()
+	{
+		if (_active)
+		{
+			Native.PressKeys(91);
+			return;
+		}
+		List<nint> wasVisible = new List<nint>();
+		foreach (nint item in Bars())
+		{
+			if (Native.IsWindowVisible(item))
+			{
+				wasVisible.Add(item);
+				Native.ShowWindow(item, 0);
+			}
+		}
+		_suppress++;
+		Hook();
+		Native.PressKeys(91);
+		DispatcherTimer t = new DispatcherTimer
+		{
+			Interval = TimeSpan.FromMilliseconds(200.0)
+		};
+		DateTime started = DateTime.Now;
+		t.Tick += delegate
+		{
+			TimeSpan timeSpan = DateTime.Now - started;
+			if (!(timeSpan < TimeSpan.FromMinutes(5.0)) || (!(timeSpan < TimeSpan.FromSeconds(1.0)) && !StartIsOpen()))
+			{
+				t.Stop();
+				_suppress--;
+				if (_suppress == 0 && !_active)
+				{
+					Unhook();
+				}
+				if (!_active)
+				{
+					foreach (nint item2 in wasVisible)
+					{
+						Native.ShowWindow(item2, 8);
+					}
+				}
+			}
+		};
+		t.Start();
+	}
 
-        sealed class MutexLock : IDisposable
-        {
-            readonly Mutex _m; readonly bool _owned;
-            public MutexLock(Mutex m)
-            {
-                _m = m;
-                try { _owned = m.WaitOne(TimeSpan.FromSeconds(5)); } catch (AbandonedMutexException) { _owned = true; }
-            }
-            public void Dispose() { if (_owned) _m.ReleaseMutex(); _m.Dispose(); }
-        }
-    }
+	private static bool StartIsOpen()
+	{
+		Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out var pid);
+		try
+		{
+			using Process process = Process.GetProcessById((int)pid);
+			bool result;
+			switch (process.ProcessName)
+			{
+			case "StartMenuExperienceHost":
+			case "SearchHost":
+			case "SearchApp":
+				result = true;
+				break;
+			default:
+				result = false;
+				break;
+			}
+			return result;
+		}
+		catch (Exception)
+		{
+			return false;
+		}
+	}
+
+	private static void OnShow(nint hook, uint ev, nint hwnd, int obj, int child, uint thread, uint time)
+	{
+		if (obj == 0 && child == 0 && _hideNow)
+		{
+			string text = Native.ClassName(hwnd);
+			if ((text == "Shell_TrayWnd" || text == "Shell_SecondaryTrayWnd") ? true : false)
+			{
+				Native.ShowWindowAsync(hwnd, 0);
+			}
+		}
+	}
+
+	private static void Hook()
+	{
+		_hideNow = true;
+		if (_hook != IntPtr.Zero)
+		{
+			return;
+		}
+		if (_hookThread == null)
+		{
+			ManualResetEventSlim ready = new ManualResetEventSlim();
+			Thread thread = new Thread((ThreadStart)delegate
+			{
+				_hookThread = Dispatcher.CurrentDispatcher;
+				ready.Set();
+				Dispatcher.Run();
+			});
+			thread.IsBackground = true;
+			thread.Name = "Kuti Dock görev çubuğu";
+			thread.SetApartmentState(ApartmentState.STA);
+			thread.Start();
+			ready.Wait(2000);
+		}
+		_hookThread?.Invoke(delegate
+		{
+			if (_hook == IntPtr.Zero)
+			{
+				_hook = SetWinEventHook(32770u, 32770u, IntPtr.Zero, Proc, 0u, 0u, 2u);
+			}
+		});
+	}
+
+	private static void Unhook()
+	{
+		_hideNow = false;
+		if (_hook != IntPtr.Zero)
+		{
+			nint h = _hook;
+			_hook = IntPtr.Zero;
+			_hookThread?.Invoke(() => UnhookWinEvent(h));
+		}
+	}
+
+	private static void Enforce(object sender, EventArgs e)
+	{
+		if (!_active)
+		{
+			return;
+		}
+		nint num = Tray();
+		if (num != IntPtr.Zero)
+		{
+			if ((GetState(num) & 1) == 0)
+			{
+				Hide();
+			}
+			else
+			{
+				HideBars();
+			}
+			if (_hook == IntPtr.Zero)
+			{
+				Hook();
+			}
+			if (_guard == null || _guard.HasExited)
+			{
+				StartGuard();
+			}
+		}
+	}
+
+	private static void Hide()
+	{
+		nint num = Tray();
+		if (num == IntPtr.Zero)
+		{
+			return;
+		}
+		using (Lock())
+		{
+			Marker marker = ReadMarker();
+			if (marker == null || marker.OwnerPid != Environment.ProcessId)
+			{
+				WriteMarker(new Marker(marker?.OriginalState ?? GetState(num), Environment.ProcessId));
+			}
+			if ((GetState(num) & 1) == 0)
+			{
+				SetState(num, 3);
+			}
+		}
+		HideBars();
+	}
+
+	private static nint Tray()
+	{
+		return TaskbarState.FindExplorerTray();
+	}
+
+	private static void HideBars()
+	{
+		foreach (nint item in Bars())
+		{
+			if (Native.IsWindowVisible(item))
+			{
+				Native.ShowWindow(item, 0);
+			}
+		}
+	}
+
+	private static List<nint> Bars()
+	{
+		List<nint> list = new List<nint>();
+		nint num = Tray();
+		if (num != IntPtr.Zero)
+		{
+			list.Add(num);
+		}
+		num = IntPtr.Zero;
+		while ((num = Native.FindWindowEx(IntPtr.Zero, num, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
+		{
+			list.Add(num);
+		}
+		return list;
+	}
+
+	public static void TransferOwner(int newPid)
+	{
+		if (newPid <= 0)
+		{
+			return;
+		}
+		using (Lock())
+		{
+			Marker marker = ReadMarker();
+			if (!(marker == null) && marker.OwnerPid == Environment.ProcessId)
+			{
+				WriteMarker(new Marker(marker.OriginalState, newPid));
+			}
+		}
+	}
+
+	public static bool Restore(int ownerPid)
+	{
+		using (Lock())
+		{
+			Marker marker = ReadMarker();
+			if (marker == null || marker.OwnerPid != ownerPid)
+			{
+				return false;
+			}
+			nint num = Tray();
+			if (num == IntPtr.Zero)
+			{
+				return false;
+			}
+			SetState(num, marker.OriginalState);
+			PersistAutoHide((marker.OriginalState & 1) != 0);
+			foreach (nint item in Bars())
+			{
+				Native.ShowWindow(item, 8);
+			}
+			try
+			{
+				File.Delete(MarkerPath);
+			}
+			catch (Exception)
+			{
+			}
+			return true;
+		}
+	}
+
+	private static void PersistAutoHide(bool autoHide)
+	{
+		try
+		{
+			using RegistryKey registryKey = Registry.CurrentUser.OpenSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StuckRects3", writable: true);
+			if (registryKey?.GetValue("Settings") is byte[] array && array.Length > 8)
+			{
+				byte b = (byte)(autoHide ? (array[8] | 1) : (array[8] & -2));
+				if (b != array[8])
+				{
+					array[8] = b;
+					registryKey.SetValue("Settings", array, RegistryValueKind.Binary);
+				}
+			}
+		}
+		catch (Exception)
+		{
+		}
+	}
+
+	private static void StartGuard()
+	{
+		try
+		{
+			using Process process = Process.GetCurrentProcess();
+			_guard = Process.Start(new ProcessStartInfo(Environment.ProcessPath)
+			{
+				UseShellExecute = false,
+				CreateNoWindow = true,
+				ArgumentList = 
+				{
+					"--gorev-cubugu-bekci",
+					process.Id.ToString(),
+					process.StartTime.Ticks.ToString()
+				}
+			});
+		}
+		catch (Exception)
+		{
+			_guard = null;
+		}
+	}
+
+	public static int RunGuard(string[] args)
+	{
+		if (args.Length < 3 || !int.TryParse(args[1], out var result) || !long.TryParse(args[2], out var result2))
+		{
+			return 1;
+		}
+		try
+		{
+			using Process process = Process.GetProcessById(result);
+			if (process.StartTime.Ticks == result2)
+			{
+				process.WaitForExit();
+			}
+		}
+		catch (Exception)
+		{
+		}
+		for (int i = 0; i < 60; i++)
+		{
+			if (Restore(result))
+			{
+				break;
+			}
+			Marker marker = ReadMarker();
+			if ((object)marker == null || marker.OwnerPid != result)
+			{
+				break;
+			}
+			Thread.Sleep(1000);
+		}
+		return 0;
+	}
+
+	private static bool IsRunning(int pid)
+	{
+		try
+		{
+			using Process process = Process.GetProcessById(pid);
+			return process.ProcessName.Equals("KutiDock", StringComparison.OrdinalIgnoreCase);
+		}
+		catch (Exception)
+		{
+			return false;
+		}
+	}
+
+	private static int GetState(nint tray)
+	{
+		Native.APPBARDATA d = new Native.APPBARDATA
+		{
+			cbSize = Marshal.SizeOf<Native.APPBARDATA>(),
+			hWnd = tray
+		};
+		return (int)((UIntPtr)Native.SHAppBarMessage(4u, ref d)).ToUInt32();
+	}
+
+	private static void SetState(nint tray, int st)
+	{
+		Native.APPBARDATA d = new Native.APPBARDATA
+		{
+			cbSize = Marshal.SizeOf<Native.APPBARDATA>(),
+			hWnd = tray,
+			lParam = new IntPtr(st)
+		};
+		Native.SHAppBarMessage(10u, ref d);
+	}
+
+	private static Marker ReadMarker()
+	{
+		try
+		{
+			return File.Exists(MarkerPath) ? JsonSerializer.Deserialize<Marker>(File.ReadAllText(MarkerPath)) : null;
+		}
+		catch (Exception)
+		{
+			return null;
+		}
+	}
+
+	private static void WriteMarker(Marker m)
+	{
+		try
+		{
+			Directory.CreateDirectory(Services.DataDir);
+			File.WriteAllText(MarkerPath + ".tmp", JsonSerializer.Serialize(m));
+			File.Move(MarkerPath + ".tmp", MarkerPath, overwrite: true);
+		}
+		catch (Exception)
+		{
+		}
+	}
+
+	private static IDisposable Lock()
+	{
+		return new MutexLock(new Mutex(initiallyOwned: false, "Local\\KutiDock.GorevCubugu"));
+	}
 }

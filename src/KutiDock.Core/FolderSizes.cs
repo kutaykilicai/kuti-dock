@@ -1,42 +1,67 @@
-namespace KutiDock.Core;
+using System;
+using System.Collections.Generic;
+using System.Linq;
 
-/// <summary>Bir klasörün doğrudan alt öğesi ve toplam boyutu (TreeSize benzeri görünüm için).</summary>
-public sealed record FolderEntry(string Name, string FullPath, long Bytes, bool IsFolder, int Files);
+namespace KutiDock.Core;
 
 public static class FolderSizes
 {
-    /// <summary>
-    /// Everything'in döndürdüğü dosyaları (klasör yolu + boyut) <paramref name="root"/>'un doğrudan alt klasörlerine
-    /// göre toplar; kökteki dosyalar kendi adıyla ayrı satır olur. Büyükten küçüğe, en çok <paramref name="top"/> satır.
-    /// </summary>
-    public static List<FolderEntry> Aggregate(string root, IEnumerable<(string Folder, string Name, long Size)> files, int top = 30)
-    {
-        var r = root.TrimEnd('\\') + "\\";
-        var map = new Dictionary<string, (long bytes, int files, bool folder)>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (folder, name, size) in files)
-        {
-            if (size <= 0) continue;
-            var f = folder.TrimEnd('\\') + "\\";
-            string key; bool isFolder;
-            if (f.Equals(r, StringComparison.OrdinalIgnoreCase)) { key = name; isFolder = false; }
-            else if (f.StartsWith(r, StringComparison.OrdinalIgnoreCase)) { var rest = f[r.Length..]; key = rest[..rest.IndexOf('\\')]; isFolder = true; }
-            else continue;
-            map.TryGetValue(key, out var v);
-            map[key] = (v.bytes + size, v.files + 1, isFolder);
-        }
-        return map.Select(kv => new FolderEntry(kv.Key, r + kv.Key, kv.Value.bytes, kv.Value.folder, kv.Value.files))
-            .OrderByDescending(e => e.Bytes).Take(top).ToList();
-    }
+	public static List<FolderEntry> Aggregate(string root, IEnumerable<(string Folder, string Name, long Size)> files, int top = 30)
+	{
+		string r = root.TrimEnd('\\') + "\\";
+		Dictionary<string, (long, int, bool)> dictionary = new Dictionary<string, (long, int, bool)>(StringComparer.OrdinalIgnoreCase);
+		foreach (var (text, text2, num) in files)
+		{
+			if (num <= 0)
+			{
+				continue;
+			}
+			string text3 = text.TrimEnd('\\') + "\\";
+			string key;
+			bool item;
+			if (text3.Equals(r, StringComparison.OrdinalIgnoreCase))
+			{
+				key = text2;
+				item = false;
+			}
+			else
+			{
+				if (!text3.StartsWith(r, StringComparison.OrdinalIgnoreCase))
+				{
+					continue;
+				}
+				string text4 = text3;
+				int length = r.Length;
+				string text5 = text4.Substring(length, text4.Length - length);
+				key = text5.Substring(0, text5.IndexOf('\\'));
+				item = true;
+			}
+			dictionary.TryGetValue(key, out var value);
+			dictionary[key] = (value.Item1 + num, value.Item2 + 1, item);
+		}
+		return (from kv in dictionary
+			select new FolderEntry(kv.Key, r + kv.Key, kv.Value.Item1, kv.Value.Item3, kv.Value.Item2) into e
+			orderby e.Bytes descending
+			select e).Take(top).ToList();
+	}
 
-    /// <summary>Everything sorgusu: kökün altındaki dosyalar, verilen eşikten büyük olanlar (tam tarama yok).</summary>
-    public static string Query(string root, long minBytes) =>
-        $"file: \"{root.TrimEnd('\\')}\\\"" + (minBytes > 0 ? $" size:>{minBytes}" : "");
+	public static string Query(string root, long minBytes)
+	{
+		return "file: \"" + root.TrimEnd('\\') + "\\\"" + ((minBytes > 0) ? $" size:>{minBytes}" : "");
+	}
 
-    /// <summary>Bir üst klasör; sürücü kökündeyse null.</summary>
-    public static string? Parent(string path)
-    {
-        var p = path.TrimEnd('\\');
-        int i = p.LastIndexOf('\\');
-        return i < 0 ? null : (i == 2 && p[1] == ':' ? p[..3] : p[..i]);
-    }
+	public static string? Parent(string path)
+	{
+		string text = path.TrimEnd('\\');
+		int num = text.LastIndexOf('\\');
+		if (num >= 0)
+		{
+			if (num != 2 || text[1] != ':')
+			{
+				return text.Substring(0, num);
+			}
+			return text.Substring(0, 3);
+		}
+		return null;
+	}
 }

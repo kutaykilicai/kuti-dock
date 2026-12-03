@@ -1,34 +1,54 @@
+using System;
+
 namespace KutiDock.Core;
 
-/// <summary>Dock simgesine tıklanınca ne olacağı.</summary>
-public enum AppClick { Launch, Picker, MinimizeFront, Restore }
-
-/// <summary>
-/// 1.6.25: bir uygulamanın birden çok penceresi varken (iki Gezgin klasörü gibi) simgeye tıklamak pencere seçiciyi açar.
-/// Önceden pencerelerden biri öndeyse tıklama onu küçültüyor, dock'tan küçültülmüş biri varsa onu geri getiriyordu; istenen
-/// pencereye ancak üzerinde bekleyip önizlemeyi yakalayarak ulaşılıyordu. Tek pencerede davranış aynı.
-/// </summary>
 public static class WindowPicker
 {
-    /// <summary>Tıklama kararı: görünür pencere sayısı ve bunlardan birinin önde olup olmadığı.</summary>
-    public static AppClick Decide(int visibleWindows, bool oneIsInFront) =>
-        visibleWindows <= 0 ? AppClick.Launch
-        : visibleWindows > 1 ? AppClick.Picker
-        : oneIsInFront ? AppClick.MinimizeFront
-        : AppClick.Restore;
+	private static readonly string[] Suffixes = new string[3] { " - Dosya Gezgini", " - Windows Gezgini", " - File Explorer" };
 
-    static readonly string[] Suffixes = { " - Dosya Gezgini", " - Windows Gezgini", " - File Explorer" };
+	public static AppClick Decide(int visibleWindows, bool oneIsInFront)
+	{
+		if (visibleWindows > 0)
+		{
+			if (visibleWindows <= 1)
+			{
+				if (!oneIsInFront)
+				{
+					return AppClick.Restore;
+				}
+				return AppClick.MinimizeFront;
+			}
+			return AppClick.Picker;
+		}
+		return AppClick.Launch;
+	}
 
-    /// <summary>Seçicideki kart başlığı: Gezgin penceresinde yalnızca klasör adı.</summary>
-    public static string CardTitle(string? title)
-    {
-        var t = (title ?? "").Trim();
-        foreach (var s in Suffixes)
-            if (t.Length > s.Length && t.EndsWith(s, StringComparison.OrdinalIgnoreCase)) return t[..^s.Length].TrimEnd();
-        return t;
-    }
+	public static string CardTitle(string? title)
+	{
+		string text = (title ?? "").Trim();
+		string[] suffixes = Suffixes;
+		foreach (string text2 in suffixes)
+		{
+			if (text.Length > text2.Length && text.EndsWith(text2, StringComparison.OrdinalIgnoreCase))
+			{
+				string text3 = text;
+				int length = text2.Length;
+				return text3.Substring(0, text3.Length - length).TrimEnd();
+			}
+		}
+		return text;
+	}
 
-    /// <summary>Simge ipucu: birden çok pencerede yok (seçici başlıkları gösterir, ipucu seçicinin üstüne binmesin).</summary>
-    public static string? Tooltip(int windows, string? firstTitle, string? name) =>
-        windows > 1 ? null : windows == 1 ? firstTitle : name;
+	public static string? Tooltip(int windows, string? firstTitle, string? name)
+	{
+		if (windows <= 1)
+		{
+			if (windows != 1)
+			{
+				return name;
+			}
+			return firstTitle;
+		}
+		return null;
+	}
 }

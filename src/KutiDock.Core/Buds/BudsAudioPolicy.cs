@@ -1,74 +1,103 @@
+using System;
+
 namespace KutiDock.Core.Buds;
 
-/// <summary>
-/// Ses bağlantısını kesme/kurma politika yardımcıları (platformdan bağımsız, birim test edilir).
-/// Kasa'da IPart.Activate(IKsControl) 0x80004002 (E_NOINTERFACE) döndüğü görüldü; bu durumda
-/// süzgeç topolojisi ve radyo ACL koparması denenir.
-/// </summary>
 public static class BudsAudioPolicy
 {
-    public const int ENoInterface = unchecked((int)0x80004002);
-    public const int ENotImpl = unchecked((int)0x80004001);
-    public const int EFail = unchecked((int)0x80004005);
+	public const int ENoInterface = -2147467262;
 
-    public static bool IsNoInterface(int hr) => hr == ENoInterface;
+	public const int ENotImpl = -2147467263;
 
-    /// <summary>IKsControl doğrudan alınamazsa süzgeç topolojisinde (subunit) aramaya değer mi?</summary>
-    public static bool ShouldTryFilterTopology(int activateHr) =>
-        activateHr == ENoInterface || activateHr == ENotImpl || activateHr == EFail || activateHr != 0;
+	public const int EFail = -2147467259;
 
-    /// <summary>KS denemesi bittikten sonra aygıt hâlâ bağlıysa radyo ACL koparması kullanılır.</summary>
-    public static bool ShouldRadioDisconnect(bool anyKsSuccess, bool stillConnectedAfterWait) =>
-        stillConnectedAfterWait;
+	public static bool IsNoInterface(int hr)
+	{
+		return hr == -2147467262;
+	}
 
-    /// <summary>IOCTL_BTH_DISCONNECT_DEVICE için 8 bayt little-endian adres (6 bayt + 2 sıfır).</summary>
-    public static byte[] AddressToRadioBuffer(ulong address)
-    {
-        var buf = new byte[8];
-        for (int i = 0; i < 8; i++)
-            buf[i] = (byte)((address >> (8 * i)) & 0xFF);
-        return buf;
-    }
+	public static bool ShouldTryFilterTopology(int activateHr)
+	{
+		if (activateHr != -2147467262 && activateHr != -2147467263 && activateHr != -2147467259)
+		{
+			return activateHr != 0;
+		}
+		return true;
+	}
 
-    public static ulong AddressFromRadioBuffer(byte[] buf)
-    {
-        if (buf == null || buf.Length < 6) return 0;
-        ulong v = 0;
-        int n = Math.Min(8, buf.Length);
-        for (int i = 0; i < n; i++)
-            v |= (ulong)buf[i] << (8 * i);
-        return v & 0xFFFFFFFFFFFFUL;
-    }
+	public static bool ShouldRadioDisconnect(bool anyKsSuccess, bool stillConnectedAfterWait)
+	{
+		return stillConnectedAfterWait;
+	}
 
-    /// <summary>
-    /// IPart.GetGlobalId değerinden KS süzgeç aygıt yolunu çıkarır.
-    /// Örnek: {2}.\\?\bthenum#...#{6994ad04-...}\src/00010001 → \\?\bthenum#...#{6994ad04-...}
-    /// </summary>
-    public static string? FilterPathFromGlobalId(string? globalId)
-    {
-        if (string.IsNullOrWhiteSpace(globalId)) return null;
-        var s = globalId.Trim();
-        int unc = s.IndexOf(@"\\?\", StringComparison.Ordinal);
-        if (unc < 0) unc = s.IndexOf(@"\\.\", StringComparison.Ordinal);
-        if (unc < 0) return null;
-        s = s[unc..];
+	public static byte[] AddressToRadioBuffer(ulong address)
+	{
+		byte[] array = new byte[8];
+		for (int i = 0; i < 8; i++)
+		{
+			array[i] = (byte)((address >> 8 * i) & 0xFF);
+		}
+		return array;
+	}
 
-        // Pin / düğüm soneki: \src\...  /src/...  \wave\...  /wave/...
-        int cut = IndexOfPinSuffix(s);
-        if (cut > 0) s = s[..cut];
+	public static ulong AddressFromRadioBuffer(byte[] buf)
+	{
+		if (buf == null || buf.Length < 6)
+		{
+			return 0uL;
+		}
+		ulong num = 0uL;
+		int num2 = Math.Min(8, buf.Length);
+		for (int i = 0; i < num2; i++)
+		{
+			num |= (ulong)buf[i] << 8 * i;
+		}
+		return num & 0xFFFFFFFFFFFFL;
+	}
 
-        s = s.TrimEnd('\\', '/');
-        return s.Length >= 8 ? s : null;
-    }
+	public static string? FilterPathFromGlobalId(string? globalId)
+	{
+		if (string.IsNullOrWhiteSpace(globalId))
+		{
+			return null;
+		}
+		string text = globalId.Trim();
+		int num = text.IndexOf("\\\\?\\", StringComparison.Ordinal);
+		if (num < 0)
+		{
+			num = text.IndexOf("\\\\.\\", StringComparison.Ordinal);
+		}
+		if (num < 0)
+		{
+			return null;
+		}
+		string text2 = text;
+		int num2 = num;
+		text = text2.Substring(num2, text2.Length - num2);
+		int num3 = IndexOfPinSuffix(text);
+		if (num3 > 0)
+		{
+			text = text.Substring(0, num3);
+		}
+		text = text.TrimEnd('\\', '/');
+		if (text.Length < 8)
+		{
+			return null;
+		}
+		return text;
+	}
 
-    static int IndexOfPinSuffix(string s)
-    {
-        int best = -1;
-        foreach (var token in new[] { @"\src\", "/src/", @"\src/", "/src\\", @"\wave\", "/wave/", @"\wave/", "/wave\\" })
-        {
-            int i = s.IndexOf(token, StringComparison.OrdinalIgnoreCase);
-            if (i >= 0 && (best < 0 || i < best)) best = i;
-        }
-        return best;
-    }
+	private static int IndexOfPinSuffix(string s)
+	{
+		int num = -1;
+		string[] array = new string[8] { "\\src\\", "/src/", "\\src/", "/src\\", "\\wave\\", "/wave/", "\\wave/", "/wave\\" };
+		foreach (string value in array)
+		{
+			int num2 = s.IndexOf(value, StringComparison.OrdinalIgnoreCase);
+			if (num2 >= 0 && (num < 0 || num2 < num))
+			{
+				num = num2;
+			}
+		}
+		return num;
+	}
 }

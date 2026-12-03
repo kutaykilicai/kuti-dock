@@ -1,4 +1,7 @@
-// Kuti Dock 1.7.9 (özgün kod, MIT © 2026 Kutay Kılıç): menü çubuğunun Uygulamalar, Pencereler ve uygulama menüsü için Liquid Glass açılır penceresi.
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -7,581 +10,644 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
-using CoreMenuBarGlass = KutiDock.Core.MenuBarGlass;
 using KutiDock.Core;
-using KutiDock.Mac.Core;
 using KutiDock.Mac.Interop;
-using static KutiDock.Mac.Interop.NativeMethods;
 
 namespace KutiDock.Mac.UI;
 
-/// <summary>
-/// Etkinleşmeyen (focus çalmayan), 12 px sürekli köşeli, gerçek DWM akrilik + hairline kenarlı Liquid Glass açılır liste penceresi.
-/// Açılışta 160 ms 0.97→1 fade+scale (ClientAreaAnimation açıksa) uygular; oturunca akrilik etkinleşir.
-/// </summary>
 internal sealed class GlassFlyoutWindow : Window
 {
-    static GlassFlyoutWindow? _open;
-    static string _lastTag = "";
-    static long _lastCloseTick;
+	private static GlassFlyoutWindow? _open;
 
-    public static bool IsOpen => _open is not null;
-    public static void Close_() => _open?.Close();
+	private static string _lastTag = "";
 
-    public static bool WasJustClosedFor(string tag) =>
-        _lastTag == tag && Environment.TickCount64 - _lastCloseTick < 280;
+	private static long _lastCloseTick;
 
-    readonly DispatcherTimer _outsideClickWatch = new() { Interval = TimeSpan.FromMilliseconds(40) };
-    readonly MenuBarGlassSpec _spec;
-    readonly MenuBarGlassTheme.GlassPlate _panel;
-    readonly List<FrameworkElement> _rowElements = [];
-    readonly List<Action> _rowActions = [];
-    readonly string _tag;
-    readonly Action? _onClosed;
-    readonly double _scale;
-    IntPtr _hwnd;
-    bool _closed;
-    bool _settled;
-    int _focusedRow = -1;
+	private readonly DispatcherTimer _outsideClickWatch = new DispatcherTimer
+	{
+		Interval = TimeSpan.FromMilliseconds(40.0)
+	};
 
-    GlassFlyoutWindow(string tag, RECT anchor, double scale, bool alignRight, string title, FrameworkElement body, Action? onClosed)
-    {
-        _tag = tag;
-        _scale = scale;
-        _onClosed = onClosed;
-        _spec = MenuBarGlassTheme.CurrentSpec();
+	private readonly MenuBarGlassSpec _spec;
 
-        Title = title;
-        AutomationProperties.SetName(this, title);
-        WindowStyle = WindowStyle.None;
-        AllowsTransparency = true;
-        Background = Brushes.Transparent;
-        ShowInTaskbar = false;
-        ShowActivated = false;
-        Topmost = true;
-        ResizeMode = ResizeMode.NoResize;
-        SizeToContent = SizeToContent.WidthAndHeight;
-        WindowStartupLocation = WindowStartupLocation.Manual;
-        Left = -32000;
-        Top = -32000;
+	private readonly MenuBarGlassTheme.GlassPlate _panel;
 
-        _panel = new MenuBarGlassTheme.GlassPlate
-        {
-            Child = body,
-            Background = _spec.Acrylic
-                ? MenuBarGlassTheme.VerticalGradient(_spec.PopupSlideFillStops, ensureHitTest: true)
-                : MenuBarGlassTheme.FrozenBrush(_spec.PopupOpaqueFillArgb),
-            BorderBrush = MenuBarGlassTheme.FrozenBrush(_spec.PopupBorderArgb),
-            BorderThickness = new Thickness(1),
-            RimBrush = MenuBarGlassTheme.PopupRimBrush(_spec),
-            CornerRadius = new CornerRadius(CoreMenuBarGlass.FlyoutCornerRadius),
-            ClipToBounds = true,
-            RenderTransformOrigin = new Point(alignRight ? 1 : 0, 0),
-            RenderTransform = new ScaleTransform(
-                MenuBarMotionSpec.FlyoutInitialScale(MenuBarGlassTheme.AnimationsEnabled),
-                MenuBarMotionSpec.FlyoutInitialScale(MenuBarGlassTheme.AnimationsEnabled)),
-        };
-        Content = _panel;
+	private readonly List<FrameworkElement> _rowElements = new List<FrameworkElement>();
 
-        var measured = (FrameworkElement)Content;
-        measured.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        double w = measured.DesiredSize.Width * scale;
-        double h = measured.DesiredSize.Height * scale;
+	private readonly List<Action> _rowActions = new List<Action>();
 
-        var info = new MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>() };
-        var mon = MonitorFromPoint(new POINT { X = (anchor.Left + anchor.Right) / 2, Y = (anchor.Top + anchor.Bottom) / 2 }, MONITOR_DEFAULTTOPRIMARY);
-        var work = GetMonitorInfo(mon, ref info) ? info.rcWork : anchor;
-        double x = alignRight ? anchor.Right - w : anchor.Left;
-        x = Math.Clamp(x, work.Left + 4 * scale, Math.Max(work.Left, work.Right - w - 4 * scale));
-        double y = anchor.Bottom + 4 * scale;
-        y = Math.Clamp(y, work.Top, Math.Max(work.Top, work.Bottom - h - 4 * scale));
+	private readonly string _tag;
 
-        Closed += (_, _) =>
-        {
-            _closed = true;
-            _outsideClickWatch.Stop();
-            GlassInterop.SetBlur(_hwnd, false);
-            if (_open == this) _open = null;
-            _lastTag = _tag;
-            _lastCloseTick = Environment.TickCount64;
-            _onClosed?.Invoke();
-        };
+	private readonly Action? _onClosed;
 
-        KeyDown += OnFlyoutKeyDown;
+	private readonly double _scale;
 
-        SourceInitialized += (_, _) =>
-        {
-            _hwnd = new WindowInteropHelper(this).Handle;
-            MakeToolWindow(_hwnd);
-            SetWindowPos(_hwnd, IntPtr.Zero, (int)Math.Round(x), (int)Math.Round(y), 0, 0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            MenuBarGlassTheme.ApplyPopupBackdrop(_hwnd, _panel, CoreMenuBarGlass.FlyoutCornerRadius, _scale, _spec, settled: false);
-        };
+	private nint _hwnd;
 
-        SizeChanged += (_, _) =>
-        {
-            if (_hwnd != IntPtr.Zero && !_closed)
-                MenuBarGlassTheme.ApplyPopupBackdrop(_hwnd, _panel, CoreMenuBarGlass.FlyoutCornerRadius, _scale, _spec, _settled);
-        };
+	private bool _closed;
 
-        Loaded += (_, _) =>
-        {
-            _outsideClickWatch.Start();
-            MenuBarGlassTheme.AnimateFlyoutOpen(this, _panel, () =>
-            {
-                _settled = true;
-                if (!_closed && _hwnd != IntPtr.Zero)
-                    MenuBarGlassTheme.ApplyPopupBackdrop(_hwnd, _panel, CoreMenuBarGlass.FlyoutCornerRadius, _scale, _spec, settled: true);
-            });
-        };
+	private bool _settled;
 
-        _outsideClickWatch.Tick += (_, _) => CloseOnOutsideClick();
-    }
+	private int _focusedRow = -1;
 
-    // ───────────────────────── Public entry points ─────────────────────────
+	public static bool IsOpen => _open != null;
 
-    public static bool ShowApps(
-        string tag,
-        RECT anchor,
-        double scale,
-        IReadOnlyList<MenuAppEntry> apps,
-        Func<string?, ImageSource?> iconLookup,
-        Action<MenuAppEntry> onLaunch,
-        Action onOpenStart,
-        Action? onClosed = null)
-    {
-        if (ToggleExisting(tag)) return false;
-        ControlPanelWindow.Close_();
+	public static void Close_()
+	{
+		_open?.Close();
+	}
 
-        var spec = MenuBarGlassTheme.CurrentSpec();
-        var outer = new StackPanel { Width = 280, Margin = new Thickness(8, 8, 8, 8) };
-        outer.Children.Add(HeaderRow("Uygulamalar", apps.Count > 0 ? $"{apps.Count} öğe" : "", spec));
+	public static bool WasJustClosedFor(string tag)
+	{
+		if (_lastTag == tag)
+		{
+			return Environment.TickCount64 - _lastCloseTick < 280;
+		}
+		return false;
+	}
 
-        var list = new StackPanel();
-        GlassFlyoutWindow? win = null;
+	private GlassFlyoutWindow(string tag, RECT anchor, double scale, bool alignRight, string title, FrameworkElement body, Action? onClosed)
+	{
+		_tag = tag;
+		_scale = scale;
+		_onClosed = onClosed;
+		_spec = MenuBarGlassTheme.CurrentSpec();
+		base.Title = title;
+		AutomationProperties.SetName(this, title);
+		base.WindowStyle = WindowStyle.None;
+		base.AllowsTransparency = true;
+		base.Background = Brushes.Transparent;
+		base.ShowInTaskbar = false;
+		base.ShowActivated = false;
+		base.Topmost = true;
+		base.ResizeMode = ResizeMode.NoResize;
+		base.SizeToContent = SizeToContent.WidthAndHeight;
+		base.WindowStartupLocation = WindowStartupLocation.Manual;
+		base.Left = -32000.0;
+		base.Top = -32000.0;
+		_panel = new MenuBarGlassTheme.GlassPlate
+		{
+			Child = body,
+			Background = (_spec.Acrylic ? ((Brush)MenuBarGlassTheme.VerticalGradient(_spec.PopupSlideFillStops, ensureHitTest: true)) : ((Brush)MenuBarGlassTheme.FrozenBrush(_spec.PopupOpaqueFillArgb))),
+			BorderBrush = MenuBarGlassTheme.FrozenBrush(_spec.PopupBorderArgb),
+			BorderThickness = new Thickness(1.0),
+			RimBrush = MenuBarGlassTheme.PopupRimBrush(_spec),
+			CornerRadius = new CornerRadius(12.0),
+			ClipToBounds = true,
+			RenderTransformOrigin = new Point(alignRight ? 1 : 0, 0.0),
+			RenderTransform = new ScaleTransform(MenuBarMotionSpec.FlyoutInitialScale(MenuBarGlassTheme.AnimationsEnabled), MenuBarMotionSpec.FlyoutInitialScale(MenuBarGlassTheme.AnimationsEnabled))
+		};
+		base.Content = _panel;
+		FrameworkElement obj = (FrameworkElement)base.Content;
+		obj.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+		double num = obj.DesiredSize.Width * scale;
+		double num2 = obj.DesiredSize.Height * scale;
+		MONITORINFO info = new MONITORINFO
+		{
+			cbSize = Marshal.SizeOf<MONITORINFO>()
+		};
+		RECT rECT = (NativeMethods.GetMonitorInfo(NativeMethods.MonitorFromPoint(new POINT
+		{
+			X = (anchor.Left + anchor.Right) / 2,
+			Y = (anchor.Top + anchor.Bottom) / 2
+		}, 1u), ref info) ? info.rcWork : anchor);
+		double x = (alignRight ? ((double)anchor.Right - num) : ((double)anchor.Left));
+		x = Math.Clamp(x, (double)rECT.Left + 4.0 * scale, Math.Max(rECT.Left, (double)rECT.Right - num - 4.0 * scale));
+		double y = (double)anchor.Bottom + 4.0 * scale;
+		y = Math.Clamp(y, rECT.Top, Math.Max(rECT.Top, (double)rECT.Bottom - num2 - 4.0 * scale));
+		base.Closed += delegate
+		{
+			_closed = true;
+			_outsideClickWatch.Stop();
+			GlassInterop.SetBlur(_hwnd, on: false);
+			if (_open == this)
+			{
+				_open = null;
+			}
+			_lastTag = _tag;
+			_lastCloseTick = Environment.TickCount64;
+			_onClosed?.Invoke();
+		};
+		base.KeyDown += OnFlyoutKeyDown;
+		base.SourceInitialized += delegate
+		{
+			_hwnd = new WindowInteropHelper(this).Handle;
+			NativeMethods.MakeToolWindow(_hwnd);
+			NativeMethods.SetWindowPos(_hwnd, IntPtr.Zero, (int)Math.Round(x), (int)Math.Round(y), 0, 0, 21u);
+			MenuBarGlassTheme.ApplyPopupBackdrop(_hwnd, _panel, 12.0, _scale, _spec, settled: false);
+		};
+		base.SizeChanged += delegate
+		{
+			if (_hwnd != IntPtr.Zero && !_closed)
+			{
+				MenuBarGlassTheme.ApplyPopupBackdrop(_hwnd, _panel, 12.0, _scale, _spec, _settled);
+			}
+		};
+		base.Loaded += delegate
+		{
+			_outsideClickWatch.Start();
+			MenuBarGlassTheme.AnimateFlyoutOpen(this, _panel, delegate
+			{
+				_settled = true;
+				if (!_closed && _hwnd != IntPtr.Zero)
+				{
+					MenuBarGlassTheme.ApplyPopupBackdrop(_hwnd, _panel, 12.0, _scale, _spec, settled: true);
+				}
+			});
+		};
+		_outsideClickWatch.Tick += delegate
+		{
+			CloseOnOutsideClick();
+		};
+	}
 
-        if (apps.Count == 0)
-        {
-            list.Children.Add(EmptyRow("Sabitlenmiş uygulama bulunamadı", spec));
-        }
-        else
-        {
-            foreach (var app in apps)
-            {
-                var entry = app;
-                var icon = iconLookup(entry.Target);
-                var rowContent = new DockPanel { LastChildFill = true };
-                if (entry.Running)
-                {
-                    var dot = new Ellipse
-                    {
-                        Width = 6, Height = 6,
-                        Fill = MenuBarGlassTheme.FrozenBrush(spec.AccentArgb),
-                        Margin = new Thickness(6, 0, 2, 0),
-                        VerticalAlignment = VerticalAlignment.Center,
-                    };
-                    DockPanel.SetDock(dot, Dock.Right);
-                    rowContent.Children.Add(dot);
-                }
-                UIElement visual = icon is not null
-                    ? new Image { Source = icon, Width = 18, Height = 18, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center }
-                    : new TextBlock { Text = "\uE71D", FontFamily = MenuBarGlassTheme.Icons, FontSize = 15, Foreground = MenuBarGlassTheme.FrozenBrush(spec.AccentArgb), Width = 18, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
-                if (visual is Image img) RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-                DockPanel.SetDock(visual, Dock.Left);
-                rowContent.Children.Add(visual);
-                rowContent.Children.Add(new TextBlock
-                {
-                    Text = entry.Name,
-                    FontFamily = MenuBarGlassTheme.Font,
-                    FontSize = CoreMenuBarGlass.MenuFontSize,
-                    FontWeight = entry.Running ? FontWeights.SemiBold : FontWeights.Normal,
-                    Foreground = MenuBarGlassTheme.FrozenBrush(spec.FgArgb),
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    VerticalAlignment = VerticalAlignment.Center,
-                });
+	public static bool ShowApps(string tag, RECT anchor, double scale, IReadOnlyList<MenuAppEntry> apps, Func<string?, ImageSource?> iconLookup, Action<MenuAppEntry> onLaunch, Action onOpenStart, Action? onClosed = null)
+	{
+		if (ToggleExisting(tag))
+		{
+			return false;
+		}
+		ControlPanelWindow.Close_();
+		MenuBarGlassSpec menuBarGlassSpec = MenuBarGlassTheme.CurrentSpec();
+		StackPanel stackPanel = new StackPanel
+		{
+			Width = 280.0,
+			Margin = new Thickness(8.0, 8.0, 8.0, 8.0)
+		};
+		stackPanel.Children.Add(HeaderRow("Uygulamalar", (apps.Count > 0) ? $"{apps.Count} öğe" : "", menuBarGlassSpec));
+		StackPanel stackPanel2 = new StackPanel();
+		GlassFlyoutWindow win = null;
+		if (apps.Count == 0)
+		{
+			stackPanel2.Children.Add(EmptyRow("Sabitlenmiş uygulama bulunamadı", menuBarGlassSpec));
+		}
+		else
+		{
+			foreach (MenuAppEntry app in apps)
+			{
+				MenuAppEntry entry = app;
+				ImageSource imageSource = iconLookup(entry.Target);
+				DockPanel dockPanel = new DockPanel
+				{
+					LastChildFill = true
+				};
+				if (entry.Running)
+				{
+					Ellipse element = new Ellipse
+					{
+						Width = 6.0,
+						Height = 6.0,
+						Fill = MenuBarGlassTheme.FrozenBrush(menuBarGlassSpec.AccentArgb),
+						Margin = new Thickness(6.0, 0.0, 2.0, 0.0),
+						VerticalAlignment = VerticalAlignment.Center
+					};
+					DockPanel.SetDock(element, Dock.Right);
+					dockPanel.Children.Add(element);
+				}
+				UIElement uIElement = ((imageSource != null) ? ((FrameworkElement)new Image
+				{
+					Source = imageSource,
+					Width = 18.0,
+					Height = 18.0,
+					Margin = new Thickness(0.0, 0.0, 10.0, 0.0),
+					VerticalAlignment = VerticalAlignment.Center
+				}) : ((FrameworkElement)new TextBlock
+				{
+					Text = "\ue71d",
+					FontFamily = MenuBarGlassTheme.Icons,
+					FontSize = 15.0,
+					Foreground = MenuBarGlassTheme.FrozenBrush(menuBarGlassSpec.AccentArgb),
+					Width = 18.0,
+					Margin = new Thickness(0.0, 0.0, 10.0, 0.0),
+					VerticalAlignment = VerticalAlignment.Center
+				}));
+				if (uIElement is Image target)
+				{
+					RenderOptions.SetBitmapScalingMode(target, BitmapScalingMode.HighQuality);
+				}
+				DockPanel.SetDock(uIElement, Dock.Left);
+				dockPanel.Children.Add(uIElement);
+				dockPanel.Children.Add(new TextBlock
+				{
+					Text = entry.Name,
+					FontFamily = MenuBarGlassTheme.Font,
+					FontSize = 13.0,
+					FontWeight = (entry.Running ? FontWeights.SemiBold : FontWeights.Normal),
+					Foreground = MenuBarGlassTheme.FrozenBrush(menuBarGlassSpec.FgArgb),
+					TextTrimming = TextTrimming.CharacterEllipsis,
+					VerticalAlignment = VerticalAlignment.Center
+				});
+				Border element2 = MakeRow(dockPanel, entry.Name, menuBarGlassSpec, isActive: false, delegate
+				{
+					win?.Close();
+					onLaunch(entry);
+				});
+				stackPanel2.Children.Add(element2);
+			}
+		}
+		stackPanel.Children.Add(new ScrollViewer
+		{
+			Content = stackPanel2,
+			MaxHeight = 400.0,
+			VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+			HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+		});
+		stackPanel.Children.Add(Divider(menuBarGlassSpec));
+		Border element3 = MakeSimpleActionRow("\ue71d", "Başlat menüsünü aç", "Win", menuBarGlassSpec, isDestructive: false, delegate
+		{
+			win?.Close();
+			onOpenStart();
+		});
+		stackPanel.Children.Add(element3);
+		win = new GlassFlyoutWindow(tag, anchor, scale, alignRight: false, "Uygulamalar", stackPanel, onClosed);
+		win.CollectRows(stackPanel);
+		_open = win;
+		win.Show();
+		return true;
+	}
 
-                var row = MakeRow(rowContent, entry.Name, spec, isActive: false, () =>
-                {
-                    win?.Close();
-                    onLaunch(entry);
-                });
-                list.Children.Add(row);
-            }
-        }
+	public static bool ShowWindows(string tag, RECT anchor, double scale, IReadOnlyList<WindowGroup> groups, Func<OpenWindow, ImageSource?> iconLookup, Action<nint> onActivate, Action onTaskView, Action onShowDesktop, bool alignRight = false, Action? onClosed = null)
+	{
+		if (ToggleExisting(tag))
+		{
+			return false;
+		}
+		ControlPanelWindow.Close_();
+		MenuBarGlassSpec menuBarGlassSpec = MenuBarGlassTheme.CurrentSpec();
+		int num = groups.Sum((WindowGroup g) => g.Windows.Count);
+		StackPanel stackPanel = new StackPanel
+		{
+			Width = 324.0,
+			Margin = new Thickness(8.0, 8.0, 8.0, 8.0)
+		};
+		stackPanel.Children.Add(HeaderRow("Açık pencereler", (num > 0) ? num.ToString() : "", menuBarGlassSpec));
+		StackPanel stackPanel2 = new StackPanel();
+		GlassFlyoutWindow win = null;
+		if (num == 0)
+		{
+			stackPanel2.Children.Add(EmptyRow("Açık pencere yok", menuBarGlassSpec));
+		}
+		else
+		{
+			foreach (WindowGroup group in groups)
+			{
+				if (groups.Count > 1)
+				{
+					stackPanel2.Children.Add(new TextBlock
+					{
+						Text = group.AppName,
+						FontFamily = MenuBarGlassTheme.Font,
+						FontSize = 11.5,
+						FontWeight = FontWeights.SemiBold,
+						Foreground = MenuBarGlassTheme.FrozenBrush(menuBarGlassSpec.FgMutedArgb),
+						Margin = new Thickness(8.0, 6.0, 8.0, 2.0),
+						TextTrimming = TextTrimming.CharacterEllipsis
+					});
+				}
+				foreach (OpenWindow window in group.Windows)
+				{
+					OpenWindow openWindow = window;
+					nint handle = new IntPtr(openWindow.Handle);
+					ImageSource imageSource = iconLookup(openWindow);
+					DockPanel dockPanel = new DockPanel
+					{
+						LastChildFill = true
+					};
+					if (openWindow.Foreground)
+					{
+						Ellipse element = new Ellipse
+						{
+							Width = 6.0,
+							Height = 6.0,
+							Fill = MenuBarGlassTheme.FrozenBrush(menuBarGlassSpec.AccentArgb),
+							Margin = new Thickness(6.0, 0.0, 2.0, 0.0),
+							VerticalAlignment = VerticalAlignment.Center
+						};
+						DockPanel.SetDock(element, Dock.Right);
+						dockPanel.Children.Add(element);
+					}
+					UIElement uIElement = ((imageSource != null) ? ((FrameworkElement)new Image
+					{
+						Source = imageSource,
+						Width = 16.0,
+						Height = 16.0,
+						Margin = new Thickness(0.0, 0.0, 9.0, 0.0),
+						VerticalAlignment = VerticalAlignment.Center
+					}) : ((FrameworkElement)new TextBlock
+					{
+						Text = "\ue737",
+						FontFamily = MenuBarGlassTheme.Icons,
+						FontSize = 14.0,
+						Foreground = MenuBarGlassTheme.FrozenBrush(menuBarGlassSpec.FgSecondaryArgb),
+						Width = 16.0,
+						Margin = new Thickness(0.0, 0.0, 9.0, 0.0),
+						VerticalAlignment = VerticalAlignment.Center
+					}));
+					if (uIElement is Image target)
+					{
+						RenderOptions.SetBitmapScalingMode(target, BitmapScalingMode.HighQuality);
+					}
+					DockPanel.SetDock(uIElement, Dock.Left);
+					dockPanel.Children.Add(uIElement);
+					string text = OpenWindowList.Label(openWindow, 44);
+					dockPanel.Children.Add(new TextBlock
+					{
+						Text = text,
+						FontFamily = MenuBarGlassTheme.Font,
+						FontSize = 13.0,
+						FontWeight = (openWindow.Foreground ? FontWeights.SemiBold : FontWeights.Normal),
+						Foreground = MenuBarGlassTheme.FrozenBrush(openWindow.Minimized ? menuBarGlassSpec.FgMutedArgb : menuBarGlassSpec.FgArgb),
+						TextTrimming = TextTrimming.CharacterEllipsis,
+						VerticalAlignment = VerticalAlignment.Center
+					});
+					Border border = MakeRow(dockPanel, group.AppName + ": " + text, menuBarGlassSpec, openWindow.Foreground, delegate
+					{
+						win?.Close();
+						onActivate(handle);
+					});
+					border.ToolTip = openWindow.Title;
+					stackPanel2.Children.Add(border);
+				}
+			}
+		}
+		stackPanel.Children.Add(new ScrollViewer
+		{
+			Content = stackPanel2,
+			MaxHeight = 410.0,
+			VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+			HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+		});
+		stackPanel.Children.Add(Divider(menuBarGlassSpec));
+		stackPanel.Children.Add(MakeSimpleActionRow("\ue7c4", "Görev Görünümü", "Win+Tab", menuBarGlassSpec, isDestructive: false, delegate
+		{
+			win?.Close();
+			onTaskView();
+		}));
+		stackPanel.Children.Add(MakeSimpleActionRow("\ue7f4", "Masaüstünü göster", "Win+D", menuBarGlassSpec, isDestructive: false, delegate
+		{
+			win?.Close();
+			onShowDesktop();
+		}));
+		win = new GlassFlyoutWindow(tag, anchor, scale, alignRight, "Pencereler", stackPanel, onClosed);
+		win.CollectRows(stackPanel);
+		_open = win;
+		win.Show();
+		return true;
+	}
 
-        outer.Children.Add(new ScrollViewer
-        {
-            Content = list,
-            MaxHeight = 400,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-        });
-        outer.Children.Add(Divider(spec));
+	public static bool ShowAppWindowMenu(string tag, RECT anchor, double scale, string appName, IReadOnlyList<MenuBarWindowActionItem> items, Action<MenuBarWindowActionItem> onSelect, Action? onClosed = null)
+	{
+		if (ToggleExisting(tag))
+		{
+			return false;
+		}
+		ControlPanelWindow.Close_();
+		MenuBarGlassSpec spec = MenuBarGlassTheme.CurrentSpec();
+		StackPanel stackPanel = new StackPanel
+		{
+			Width = 264.0,
+			Margin = new Thickness(8.0, 8.0, 8.0, 8.0)
+		};
+		stackPanel.Children.Add(HeaderRow(appName, "", spec));
+		GlassFlyoutWindow win = null;
+		foreach (MenuBarWindowActionItem item in items)
+		{
+			if (item.IsSeparator)
+			{
+				stackPanel.Children.Add(Divider(spec));
+				continue;
+			}
+			MenuBarWindowActionItem captured = item;
+			string glyph = item.Kind switch
+			{
+				MenuBarWindowActionKind.Minimize => "\ue921", 
+				MenuBarWindowActionKind.ToggleMaximize => "\ue922", 
+				MenuBarWindowActionKind.SnapLeft => "\ue973", 
+				MenuBarWindowActionKind.SnapRight => "\ue974", 
+				MenuBarWindowActionKind.CloseWindow => "\ue8bb", 
+				MenuBarWindowActionKind.About => "\ue946", 
+				MenuBarWindowActionKind.RevealLocation => "\ue8da", 
+				MenuBarWindowActionKind.HideAllAppWindows => "\ue73b", 
+				MenuBarWindowActionKind.HideOthers => "\ue8a1", 
+				MenuBarWindowActionKind.QuitApp => "\ue7e8", 
+				MenuBarWindowActionKind.OpenExplorer => "\ue8b7", 
+				MenuBarWindowActionKind.OpenFolder => "\ue838", 
+				MenuBarWindowActionKind.OpenTaskManager => "\ue9d9", 
+				_ => "\ue713", 
+			};
+			stackPanel.Children.Add(MakeSimpleActionRow(glyph, captured.Text, captured.Shortcut, spec, captured.IsDestructive, delegate
+			{
+				win?.Close();
+				onSelect(captured);
+			}));
+		}
+		win = new GlassFlyoutWindow(tag, anchor, scale, alignRight: false, appName + " pencere menüsü", stackPanel, onClosed);
+		win.CollectRows(stackPanel);
+		_open = win;
+		win.Show();
+		return true;
+	}
 
-        var startRow = MakeSimpleActionRow("\uE71D", "Başlat menüsünü aç", "Win", spec, isDestructive: false, () =>
-        {
-            win?.Close();
-            onOpenStart();
-        });
-        outer.Children.Add(startRow);
+	private static bool ToggleExisting(string tag)
+	{
+		if (_open != null)
+		{
+			bool num = _open._tag == tag;
+			_open.Close();
+			if (num)
+			{
+				return true;
+			}
+		}
+		return WasJustClosedFor(tag);
+	}
 
-        win = new GlassFlyoutWindow(tag, anchor, scale, alignRight: false, "Uygulamalar", outer, onClosed);
-        win.CollectRows(outer);
-        _open = win;
-        win.Show();
-        return true;
-    }
+	private static DockPanel HeaderRow(string title, string countText, MenuBarGlassSpec spec)
+	{
+		DockPanel dockPanel = new DockPanel
+		{
+			Margin = new Thickness(8.0, 2.0, 8.0, 6.0),
+			LastChildFill = true
+		};
+		if (!string.IsNullOrEmpty(countText))
+		{
+			TextBlock element = new TextBlock
+			{
+				Text = countText,
+				FontFamily = MenuBarGlassTheme.Font,
+				FontSize = 11.5,
+				Foreground = MenuBarGlassTheme.FrozenBrush(spec.FgMutedArgb),
+				VerticalAlignment = VerticalAlignment.Center
+			};
+			DockPanel.SetDock(element, Dock.Right);
+			dockPanel.Children.Add(element);
+		}
+		dockPanel.Children.Add(new TextBlock
+		{
+			Text = title,
+			FontFamily = MenuBarGlassTheme.Font,
+			FontSize = 13.0,
+			FontWeight = FontWeights.SemiBold,
+			Foreground = MenuBarGlassTheme.FrozenBrush(spec.FgArgb),
+			TextTrimming = TextTrimming.CharacterEllipsis,
+			VerticalAlignment = VerticalAlignment.Center
+		});
+		return dockPanel;
+	}
 
-    public static bool ShowWindows(
-        string tag,
-        RECT anchor,
-        double scale,
-        IReadOnlyList<WindowGroup> groups,
-        Func<OpenWindow, ImageSource?> iconLookup,
-        Action<IntPtr> onActivate,
-        Action onTaskView,
-        Action onShowDesktop,
-        bool alignRight = false,
-        Action? onClosed = null)
-    {
-        if (ToggleExisting(tag)) return false;
-        ControlPanelWindow.Close_();
+	private static Border Divider(MenuBarGlassSpec spec)
+	{
+		return new Border
+		{
+			Height = 1.0,
+			Margin = new Thickness(6.0, 5.0, 6.0, 5.0),
+			Background = MenuBarGlassTheme.FrozenBrush(spec.PopupBorderArgb)
+		};
+	}
 
-        var spec = MenuBarGlassTheme.CurrentSpec();
-        int total = groups.Sum(g => g.Windows.Count);
-        var outer = new StackPanel { Width = 324, Margin = new Thickness(8, 8, 8, 8) };
-        outer.Children.Add(HeaderRow("Açık pencereler", total > 0 ? total.ToString() : "", spec));
+	private static TextBlock EmptyRow(string text, MenuBarGlassSpec spec)
+	{
+		return new TextBlock
+		{
+			Text = text,
+			FontFamily = MenuBarGlassTheme.Font,
+			FontSize = 12.5,
+			Foreground = MenuBarGlassTheme.FrozenBrush(spec.FgMutedArgb),
+			Margin = new Thickness(10.0, 8.0, 10.0, 8.0)
+		};
+	}
 
-        var list = new StackPanel();
-        GlassFlyoutWindow? win = null;
+	private static Border MakeSimpleActionRow(string glyph, string text, string? shortcut, MenuBarGlassSpec spec, bool isDestructive, Action onClick)
+	{
+		DockPanel dockPanel = new DockPanel
+		{
+			LastChildFill = true
+		};
+		TextBlock element = new TextBlock
+		{
+			Text = glyph,
+			FontFamily = MenuBarGlassTheme.Icons,
+			FontSize = 13.5,
+			Foreground = MenuBarGlassTheme.FrozenBrush(isDestructive ? 4294919482u : spec.FgSecondaryArgb),
+			Width = 22.0,
+			VerticalAlignment = VerticalAlignment.Center
+		};
+		DockPanel.SetDock(element, Dock.Left);
+		dockPanel.Children.Add(element);
+		if (!string.IsNullOrEmpty(shortcut))
+		{
+			TextBlock element2 = new TextBlock
+			{
+				Text = shortcut,
+				FontFamily = MenuBarGlassTheme.Font,
+				FontSize = 11.5,
+				Foreground = MenuBarGlassTheme.FrozenBrush(spec.FgMutedArgb),
+				Margin = new Thickness(8.0, 0.0, 0.0, 0.0),
+				VerticalAlignment = VerticalAlignment.Center
+			};
+			DockPanel.SetDock(element2, Dock.Right);
+			dockPanel.Children.Add(element2);
+		}
+		dockPanel.Children.Add(new TextBlock
+		{
+			Text = text,
+			FontFamily = MenuBarGlassTheme.Font,
+			FontSize = 13.0,
+			Foreground = MenuBarGlassTheme.FrozenBrush(isDestructive ? 4294928737u : spec.FgArgb),
+			TextTrimming = TextTrimming.CharacterEllipsis,
+			VerticalAlignment = VerticalAlignment.Center
+		});
+		return MakeRow(dockPanel, text, spec, isActive: false, onClick);
+	}
 
-        if (total == 0)
-        {
-            list.Children.Add(EmptyRow("Açık pencere yok", spec));
-        }
-        else
-        {
-            foreach (var group in groups)
-            {
-                if (groups.Count > 1)
-                {
-                    list.Children.Add(new TextBlock
-                    {
-                        Text = group.AppName,
-                        FontFamily = MenuBarGlassTheme.Font,
-                        FontSize = 11.5,
-                        FontWeight = FontWeights.SemiBold,
-                        Foreground = MenuBarGlassTheme.FrozenBrush(spec.FgMutedArgb),
-                        Margin = new Thickness(8, 6, 8, 2),
-                        TextTrimming = TextTrimming.CharacterEllipsis,
-                    });
-                }
-                foreach (var w in group.Windows)
-                {
-                    var winItem = w;
-                    var handle = new IntPtr(winItem.Handle);
-                    var icon = iconLookup(winItem);
+	private static Border MakeRow(UIElement content, string automationName, MenuBarGlassSpec spec, bool isActive, Action onClick)
+	{
+		Border hoverBg = new Border
+		{
+			CornerRadius = new CornerRadius(8.0),
+			Background = MenuBarGlassTheme.FrozenBrush(spec.PopupRowHoverArgb),
+			Opacity = 0.0,
+			IsHitTestVisible = false
+		};
+		Border element = new Border
+		{
+			Padding = new Thickness(9.0, 6.0, 9.0, 6.0),
+			Child = content
+		};
+		Grid grid = new Grid();
+		grid.Children.Add(hoverBg);
+		grid.Children.Add(element);
+		Border obj = new Border
+		{
+			CornerRadius = new CornerRadius(8.0),
+			Background = (isActive ? MenuBarGlassTheme.FrozenBrush(spec.PopupRowActiveArgb) : Brushes.Transparent),
+			Child = grid,
+			Tag = onClick
+		};
+		MenuBarGlassTheme.MakeAccessibleButton(obj, automationName, onClick, 8.0);
+		obj.MouseEnter += delegate
+		{
+			MenuBarGlassTheme.AnimateHoverOpacity(hoverBg, show: true);
+		};
+		obj.MouseLeave += delegate
+		{
+			MenuBarGlassTheme.AnimateHoverOpacity(hoverBg, show: false);
+		};
+		obj.MouseLeftButtonUp += delegate(object _, MouseButtonEventArgs e)
+		{
+			e.Handled = true;
+			onClick();
+		};
+		return obj;
+	}
 
-                    var rowContent = new DockPanel { LastChildFill = true };
-                    if (winItem.Foreground)
-                    {
-                        var dot = new Ellipse
-                        {
-                            Width = 6, Height = 6,
-                            Fill = MenuBarGlassTheme.FrozenBrush(spec.AccentArgb),
-                            Margin = new Thickness(6, 0, 2, 0),
-                            VerticalAlignment = VerticalAlignment.Center,
-                        };
-                        DockPanel.SetDock(dot, Dock.Right);
-                        rowContent.Children.Add(dot);
-                    }
+	private void CollectRows(DependencyObject root)
+	{
+		int childrenCount = VisualTreeHelper.GetChildrenCount(root);
+		for (int i = 0; i < childrenCount; i++)
+		{
+			DependencyObject child = VisualTreeHelper.GetChild(root, i);
+			if (child is Border { Tag: Action tag } border)
+			{
+				_rowElements.Add(border);
+				_rowActions.Add(tag);
+			}
+			else
+			{
+				CollectRows(child);
+			}
+		}
+	}
 
-                    UIElement visual = icon is not null
-                        ? new Image { Source = icon, Width = 16, Height = 16, Margin = new Thickness(0, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center }
-                        : new TextBlock { Text = "\uE737", FontFamily = MenuBarGlassTheme.Icons, FontSize = 14, Foreground = MenuBarGlassTheme.FrozenBrush(spec.FgSecondaryArgb), Width = 16, Margin = new Thickness(0, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center };
-                    if (visual is Image img) RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-                    DockPanel.SetDock(visual, Dock.Left);
-                    rowContent.Children.Add(visual);
+	private void OnFlyoutKeyDown(object sender, KeyEventArgs e)
+	{
+		if (e.Key == Key.Escape)
+		{
+			Close();
+			e.Handled = true;
+		}
+		else if (_rowElements.Count != 0)
+		{
+			if (e.Key == Key.Down)
+			{
+				_focusedRow = (_focusedRow + 1) % _rowElements.Count;
+				_rowElements[_focusedRow].Focus();
+				e.Handled = true;
+			}
+			else if (e.Key == Key.Up)
+			{
+				_focusedRow = ((_focusedRow <= 0) ? (_rowElements.Count - 1) : (_focusedRow - 1));
+				_rowElements[_focusedRow].Focus();
+				e.Handled = true;
+			}
+		}
+	}
 
-                    string label = OpenWindowList.Label(winItem, 44);
-                    rowContent.Children.Add(new TextBlock
-                    {
-                        Text = label,
-                        FontFamily = MenuBarGlassTheme.Font,
-                        FontSize = CoreMenuBarGlass.MenuFontSize,
-                        FontWeight = winItem.Foreground ? FontWeights.SemiBold : FontWeights.Normal,
-                        Foreground = MenuBarGlassTheme.FrozenBrush(winItem.Minimized ? spec.FgMutedArgb : spec.FgArgb),
-                        TextTrimming = TextTrimming.CharacterEllipsis,
-                        VerticalAlignment = VerticalAlignment.Center,
-                    });
-
-                    var row = MakeRow(rowContent, $"{group.AppName}: {label}", spec, winItem.Foreground, () =>
-                    {
-                        win?.Close();
-                        onActivate(handle);
-                    });
-                    row.ToolTip = winItem.Title;
-                    list.Children.Add(row);
-                }
-            }
-        }
-
-        outer.Children.Add(new ScrollViewer
-        {
-            Content = list,
-            MaxHeight = 410,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-        });
-        outer.Children.Add(Divider(spec));
-        outer.Children.Add(MakeSimpleActionRow("\uE7C4", "Görev Görünümü", "Win+Tab", spec, false, () =>
-        {
-            win?.Close();
-            onTaskView();
-        }));
-        outer.Children.Add(MakeSimpleActionRow("\uE7F4", "Masaüstünü göster", "Win+D", spec, false, () =>
-        {
-            win?.Close();
-            onShowDesktop();
-        }));
-
-        win = new GlassFlyoutWindow(tag, anchor, scale, alignRight, "Pencereler", outer, onClosed);
-        win.CollectRows(outer);
-        _open = win;
-        win.Show();
-        return true;
-    }
-
-    public static bool ShowAppWindowMenu(
-        string tag,
-        RECT anchor,
-        double scale,
-        string appName,
-        IReadOnlyList<MenuBarWindowActionItem> items,
-        Action<MenuBarWindowActionItem> onSelect,
-        Action? onClosed = null)
-    {
-        if (ToggleExisting(tag)) return false;
-        ControlPanelWindow.Close_();
-
-        var spec = MenuBarGlassTheme.CurrentSpec();
-        var outer = new StackPanel { Width = 264, Margin = new Thickness(8, 8, 8, 8) };
-        outer.Children.Add(HeaderRow(appName, "", spec));
-
-        GlassFlyoutWindow? win = null;
-        foreach (var item in items)
-        {
-            if (item.IsSeparator)
-            {
-                outer.Children.Add(Divider(spec));
-                continue;
-            }
-            var captured = item;
-            string glyph = item.Kind switch
-            {
-                MenuBarWindowActionKind.Minimize => "\uE921",
-                MenuBarWindowActionKind.ToggleMaximize => "\uE922",
-                MenuBarWindowActionKind.SnapLeft => "\uE973",
-                MenuBarWindowActionKind.SnapRight => "\uE974",
-                MenuBarWindowActionKind.CloseWindow => "\uE8BB",
-                MenuBarWindowActionKind.About => "\uE946",
-                MenuBarWindowActionKind.RevealLocation => "\uE8DA",
-                MenuBarWindowActionKind.HideAllAppWindows => "\uE73B",
-                MenuBarWindowActionKind.HideOthers => "\uE8A1",
-                MenuBarWindowActionKind.QuitApp => "\uE7E8",
-                MenuBarWindowActionKind.OpenExplorer => "\uE8B7",
-                MenuBarWindowActionKind.OpenFolder => "\uE838",
-                MenuBarWindowActionKind.OpenTaskManager => "\uE9D9",
-                _ => "\uE713",
-            };
-            outer.Children.Add(MakeSimpleActionRow(glyph, captured.Text, captured.Shortcut, spec, captured.IsDestructive, () =>
-            {
-                win?.Close();
-                onSelect(captured);
-            }));
-        }
-
-        win = new GlassFlyoutWindow(tag, anchor, scale, alignRight: false, $"{appName} pencere menüsü", outer, onClosed);
-        win.CollectRows(outer);
-        _open = win;
-        win.Show();
-        return true;
-    }
-
-    // ───────────────────────── Helpers ─────────────────────────
-
-    static bool ToggleExisting(string tag)
-    {
-        if (_open is not null)
-        {
-            bool same = _open._tag == tag;
-            _open.Close();
-            if (same) return true;
-        }
-        return WasJustClosedFor(tag);
-    }
-
-    static DockPanel HeaderRow(string title, string countText, MenuBarGlassSpec spec)
-    {
-        var row = new DockPanel { Margin = new Thickness(8, 2, 8, 6), LastChildFill = true };
-        if (!string.IsNullOrEmpty(countText))
-        {
-            var badge = new TextBlock
-            {
-                Text = countText,
-                FontFamily = MenuBarGlassTheme.Font,
-                FontSize = 11.5,
-                Foreground = MenuBarGlassTheme.FrozenBrush(spec.FgMutedArgb),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            DockPanel.SetDock(badge, Dock.Right);
-            row.Children.Add(badge);
-        }
-        row.Children.Add(new TextBlock
-        {
-            Text = title,
-            FontFamily = MenuBarGlassTheme.Font,
-            FontSize = 13,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = MenuBarGlassTheme.FrozenBrush(spec.FgArgb),
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center,
-        });
-        return row;
-    }
-
-    static Border Divider(MenuBarGlassSpec spec) => new()
-    {
-        Height = 1,
-        Margin = new Thickness(6, 5, 6, 5),
-        Background = MenuBarGlassTheme.FrozenBrush(spec.PopupBorderArgb),
-    };
-
-    static TextBlock EmptyRow(string text, MenuBarGlassSpec spec) => new()
-    {
-        Text = text,
-        FontFamily = MenuBarGlassTheme.Font,
-        FontSize = 12.5,
-        Foreground = MenuBarGlassTheme.FrozenBrush(spec.FgMutedArgb),
-        Margin = new Thickness(10, 8, 10, 8),
-    };
-
-    static Border MakeSimpleActionRow(string glyph, string text, string? shortcut, MenuBarGlassSpec spec, bool isDestructive, Action onClick)
-    {
-        var rowContent = new DockPanel { LastChildFill = true };
-        var icon = new TextBlock
-        {
-            Text = glyph,
-            FontFamily = MenuBarGlassTheme.Icons,
-            FontSize = 13.5,
-            Foreground = MenuBarGlassTheme.FrozenBrush(isDestructive ? 0xFFFF453Au : spec.FgSecondaryArgb),
-            Width = 22,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        DockPanel.SetDock(icon, Dock.Left);
-        rowContent.Children.Add(icon);
-        if (!string.IsNullOrEmpty(shortcut))
-        {
-            var sc = new TextBlock
-            {
-                Text = shortcut,
-                FontFamily = MenuBarGlassTheme.Font,
-                FontSize = 11.5,
-                Foreground = MenuBarGlassTheme.FrozenBrush(spec.FgMutedArgb),
-                Margin = new Thickness(8, 0, 0, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            DockPanel.SetDock(sc, Dock.Right);
-            rowContent.Children.Add(sc);
-        }
-        rowContent.Children.Add(new TextBlock
-        {
-            Text = text,
-            FontFamily = MenuBarGlassTheme.Font,
-            FontSize = CoreMenuBarGlass.MenuFontSize,
-            Foreground = MenuBarGlassTheme.FrozenBrush(isDestructive ? 0xFFFF6961u : spec.FgArgb),
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center,
-        });
-        return MakeRow(rowContent, text, spec, isActive: false, onClick);
-    }
-
-    static Border MakeRow(UIElement content, string automationName, MenuBarGlassSpec spec, bool isActive, Action onClick)
-    {
-        var hoverBg = new Border
-        {
-            CornerRadius = new CornerRadius(8),
-            Background = MenuBarGlassTheme.FrozenBrush(spec.PopupRowHoverArgb),
-            Opacity = 0,
-            IsHitTestVisible = false,
-        };
-        var body = new Border
-        {
-            Padding = new Thickness(9, 6, 9, 6),
-            Child = content,
-        };
-        var grid = new Grid();
-        grid.Children.Add(hoverBg);
-        grid.Children.Add(body);
-
-        var row = new Border
-        {
-            CornerRadius = new CornerRadius(8),
-            Background = isActive ? MenuBarGlassTheme.FrozenBrush(spec.PopupRowActiveArgb) : Brushes.Transparent,
-            Child = grid,
-            Tag = onClick,
-        };
-        MenuBarGlassTheme.MakeAccessibleButton(row, automationName, onClick, focusRadius: 8);
-        row.MouseEnter += (_, _) => MenuBarGlassTheme.AnimateHoverOpacity(hoverBg, true);
-        row.MouseLeave += (_, _) => MenuBarGlassTheme.AnimateHoverOpacity(hoverBg, false);
-        row.MouseLeftButtonUp += (_, e) => { e.Handled = true; onClick(); };
-        return row;
-    }
-
-    void CollectRows(DependencyObject root)
-    {
-        int n = VisualTreeHelper.GetChildrenCount(root);
-        for (int i = 0; i < n; i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            if (child is Border b && b.Tag is Action act)
-            {
-                _rowElements.Add(b);
-                _rowActions.Add(act);
-            }
-            else
-            {
-                CollectRows(child);
-            }
-        }
-    }
-
-    void OnFlyoutKeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key == Key.Escape)
-        {
-            Close();
-            e.Handled = true;
-            return;
-        }
-        if (_rowElements.Count == 0) return;
-        if (e.Key == Key.Down)
-        {
-            _focusedRow = (_focusedRow + 1) % _rowElements.Count;
-            _rowElements[_focusedRow].Focus();
-            e.Handled = true;
-        }
-        else if (e.Key == Key.Up)
-        {
-            _focusedRow = _focusedRow <= 0 ? _rowElements.Count - 1 : _focusedRow - 1;
-            _rowElements[_focusedRow].Focus();
-            e.Handled = true;
-        }
-    }
-
-    void CloseOnOutsideClick()
-    {
-        if (!_closed && MenuBarGlassTheme.ShouldCloseOnOutsideInput(_hwnd))
-            Close();
-    }
+	private void CloseOnOutsideClick()
+	{
+		if (!_closed && MenuBarGlassTheme.ShouldCloseOnOutsideInput(_hwnd))
+		{
+			Close();
+		}
+	}
 }

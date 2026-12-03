@@ -1,42 +1,40 @@
-// Gravitone kaynak kodu (https://github.com/lupanostefano/Gravitone), Copyright (c) 2026 Stefano Lupano, MIT Lisansı.
-// Kuti Dock için uyarlandı (ad, veri klasörü, Türkçe arayüz, Kuti widget entegrasyonu). Lisans: LICENSE-Gravitone.txt
+using System;
+using System.IO;
 using System.Runtime.InteropServices;
 
 namespace KutiDock.Mac.Core;
 
 internal static class KnownFolders
 {
-    static readonly Guid DownloadsId = new("374DE290-123F-4565-9164-39C4925E467B");
+	private static readonly Guid DownloadsId = new Guid("374DE290-123F-4565-9164-39C4925E467B");
 
-    [DllImport("shell32.dll")]
-    static extern int SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid id, uint flags, IntPtr token, out IntPtr path);
+	public static string Downloads
+	{
+		get
+		{
+			try
+			{
+				if (SHGetKnownFolderPath(DownloadsId, 0u, IntPtr.Zero, out var path) == 0)
+				{
+					try
+					{
+						return Marshal.PtrToStringUni(path) ?? Fallback;
+					}
+					finally
+					{
+						Marshal.FreeCoTaskMem(path);
+					}
+				}
+			}
+			catch (Exception)
+			{
+			}
+			return Fallback;
+		}
+	}
 
-    /// <summary>The user's Downloads folder, wherever it has been moved to.</summary>
-    public static string Downloads
-    {
-        get
-        {
-            try
-            {
-                if (SHGetKnownFolderPath(DownloadsId, 0, IntPtr.Zero, out var ptr) == 0)
-                {
-                    try
-                    {
-                        return Marshal.PtrToStringUni(ptr) ?? Fallback;
-                    }
-                    finally
-                    {
-                        Marshal.FreeCoTaskMem(ptr);
-                    }
-                }
-            }
-            catch (Exception)
-            {
-                // Use the default location.
-            }
-            return Fallback;
-        }
-    }
+	private static string Fallback => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
 
-    static string Fallback => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+	[DllImport("shell32.dll")]
+	private static extern int SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid id, uint flags, nint token, out nint path);
 }

@@ -1,121 +1,137 @@
-// Gravitone kaynak kodu (https://github.com/lupanostefano/Gravitone), Copyright (c) 2026 Stefano Lupano, MIT Lisansı.
-// Kuti Dock için uyarlandı (ad, veri klasörü, Türkçe arayüz, Kuti widget entegrasyonu). Lisans: LICENSE-Gravitone.txt
+using System;
 using System.Runtime.InteropServices;
 using KutiDock.Mac.Core;
-using static KutiDock.Mac.Interop.NativeMethods;
 
 namespace KutiDock.Mac.Interop;
 
-/// <summary>
-/// Registers the dock as a shell app bar, so maximized windows stop above it (like the macOS Dock)
-/// and the shell tells us about taskbar moves and full-screen apps.
-/// </summary>
 internal sealed class AppBar : IDisposable
 {
-    readonly IntPtr _hwnd;
-    bool _registered;
-    uint _lastEdge = uint.MaxValue;
-    RECT _lastRect;
+	private readonly nint _hwnd;
 
-    public AppBar(IntPtr hwnd)
-    {
-        _hwnd = hwnd;
-        CallbackMessage = RegisterWindowMessage("KutiDock.AppBarMessage");
-    }
+	private bool _registered;
 
-    public uint CallbackMessage { get; }
+	private uint _lastEdge = uint.MaxValue;
 
-    public void Register()
-    {
-        if (_registered) return;
-        var data = NewData();
-        _registered = SHAppBarMessage(ABM_NEW, ref data) != UIntPtr.Zero;
-        _lastEdge = uint.MaxValue;
-    }
+	private RECT _lastRect;
 
-    /// <summary>Explorer restarted: our registration is gone, register again.</summary>
-    public void Reregister()
-    {
-        _registered = false;
-        Register();
-    }
+	public uint CallbackMessage { get; }
 
-    /// <summary>Moving to another monitor: drop the old reservation entirely before taking the new one.</summary>
-    public void Reset()
-    {
-        Dispose();
-        Register();
-    }
+	public AppBar(nint hwnd)
+	{
+		_hwnd = hwnd;
+		CallbackMessage = NativeMethods.RegisterWindowMessage("KutiDock.AppBarMessage");
+	}
 
-    /// <summary>Sends the position again at the next <see cref="SetPosition(uint, RECT, int)"/> even if it looks unchanged (after sleep, unlock, display changes).</summary>
-    public void ForgetPosition() => _lastEdge = uint.MaxValue;
+	public void Register()
+	{
+		if (!_registered)
+		{
+			APPBARDATA data = NewData();
+			_registered = NativeMethods.SHAppBarMessage(0u, ref data) != UIntPtr.Zero;
+			_lastEdge = uint.MaxValue;
+		}
+	}
 
-    /// <summary>
-    /// Reserves <paramref name="thickness"/> pixels along <paramref name="edge"/> of the monitor
-    /// (0 = reserve nothing, used by auto-hide) and returns the rectangle the shell granted.
-    /// The side of that rectangle facing the screen edge is where the dock sits.
-    /// </summary>
-    public RECT SetPosition(DockEdge edge, RECT monitor, int thickness) => SetPosition(ToAbe(edge), monitor, thickness);
+	public void Reregister()
+	{
+		_registered = false;
+		Register();
+	}
 
-    /// <summary>Same, with the shell's own edge constant (<c>ABE_TOP</c> for the menu bar).</summary>
-    public RECT SetPosition(uint abe, RECT monitor, int thickness)
-    {
-        var data = NewData();
-        data.uEdge = abe;
-        data.rc = monitor;
-        Shape(ref data.rc, abe, thickness);
-        if (!_registered) return data.rc;
+	public void Reset()
+	{
+		Dispose();
+		Register();
+	}
 
-        SHAppBarMessage(ABM_QUERYPOS, ref data);
-        Shape(ref data.rc, abe, thickness);
+	public void ForgetPosition()
+	{
+		_lastEdge = uint.MaxValue;
+	}
 
-        // Skip SETPOS when nothing changed: it would ping every other app bar and could loop.
-        if (data.uEdge == _lastEdge && data.rc.Equals(_lastRect)) return data.rc;
+	public RECT SetPosition(DockEdge edge, RECT monitor, int thickness)
+	{
+		return SetPosition(ToAbe(edge), monitor, thickness);
+	}
 
-        SHAppBarMessage(ABM_SETPOS, ref data);
-        Shape(ref data.rc, abe, thickness);
-        _lastEdge = data.uEdge;
-        _lastRect = data.rc;
-        return data.rc;
-    }
+	public RECT SetPosition(uint abe, RECT monitor, int thickness)
+	{
+		APPBARDATA data = NewData();
+		data.uEdge = abe;
+		data.rc = monitor;
+		Shape(ref data.rc, abe, thickness);
+		if (!_registered)
+		{
+			return data.rc;
+		}
+		NativeMethods.SHAppBarMessage(2u, ref data);
+		Shape(ref data.rc, abe, thickness);
+		if (data.uEdge == _lastEdge && data.rc.Equals(_lastRect))
+		{
+			return data.rc;
+		}
+		NativeMethods.SHAppBarMessage(3u, ref data);
+		Shape(ref data.rc, abe, thickness);
+		_lastEdge = data.uEdge;
+		_lastRect = data.rc;
+		return data.rc;
+	}
 
-    public void NotifyWindowPosChanged()
-    {
-        if (!_registered) return;
-        var data = NewData();
-        SHAppBarMessage(ABM_WINDOWPOSCHANGED, ref data);
-    }
+	public void NotifyWindowPosChanged()
+	{
+		if (_registered)
+		{
+			APPBARDATA data = NewData();
+			NativeMethods.SHAppBarMessage(9u, ref data);
+		}
+	}
 
-    public void Dispose()
-    {
-        if (!_registered) return;
-        var data = NewData();
-        SHAppBarMessage(ABM_REMOVE, ref data);
-        _registered = false;
-    }
+	public void Dispose()
+	{
+		if (_registered)
+		{
+			APPBARDATA data = NewData();
+			NativeMethods.SHAppBarMessage(1u, ref data);
+			_registered = false;
+		}
+	}
 
-    APPBARDATA NewData() => new()
-    {
-        cbSize = Marshal.SizeOf<APPBARDATA>(),
-        hWnd = _hwnd,
-        uCallbackMessage = CallbackMessage,
-    };
+	private APPBARDATA NewData()
+	{
+		return new APPBARDATA
+		{
+			cbSize = Marshal.SizeOf<APPBARDATA>(),
+			hWnd = _hwnd,
+			uCallbackMessage = CallbackMessage
+		};
+	}
 
-    static uint ToAbe(DockEdge edge) => edge switch
-    {
-        DockEdge.Left => ABE_LEFT,
-        DockEdge.Right => ABE_RIGHT,
-        _ => ABE_BOTTOM,
-    };
+	private static uint ToAbe(DockEdge edge)
+	{
+		return edge switch
+		{
+			DockEdge.Left => 0u, 
+			DockEdge.Right => 2u, 
+			_ => 3u, 
+		};
+	}
 
-    static void Shape(ref RECT rc, uint abe, int thickness)
-    {
-        switch (abe)
-        {
-            case ABE_LEFT: rc.Right = rc.Left + thickness; break;
-            case ABE_RIGHT: rc.Left = rc.Right - thickness; break;
-            case ABE_TOP: rc.Bottom = rc.Top + thickness; break;
-            default: rc.Top = rc.Bottom - thickness; break;
-        }
-    }
+	private static void Shape(ref RECT rc, uint abe, int thickness)
+	{
+		switch (abe)
+		{
+		case 0u:
+			rc.Right = rc.Left + thickness;
+			break;
+		case 2u:
+			rc.Left = rc.Right - thickness;
+			break;
+		case 1u:
+			rc.Bottom = rc.Top + thickness;
+			break;
+		default:
+			rc.Top = rc.Bottom - thickness;
+			break;
+		}
+	}
 }

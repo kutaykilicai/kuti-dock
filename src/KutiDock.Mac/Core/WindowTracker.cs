@@ -1,270 +1,323 @@
-// Gravitone kaynak kodu (https://github.com/lupanostefano/Gravitone), Copyright (c) 2026 Stefano Lupano, MIT Lisansı.
-// Kuti Dock için uyarlandı (ad, veri klasörü, Türkçe arayüz, Kuti widget entegrasyonu). Lisans: LICENSE-Gravitone.txt
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Threading;
 using KutiDock.Mac.Interop;
-using static KutiDock.Mac.Interop.NativeMethods;
 
 namespace KutiDock.Mac.Core;
 
-internal sealed class TrackedWindow(IntPtr handle, AppIdentity identity)
-{
-    public IntPtr Handle { get; } = handle;
-    public AppIdentity Identity { get; } = identity;
-    public string Title { get; set; } = "";
-    /// <summary>Monotonic activation counter: higher = used more recently.</summary>
-    public long LastActivated { get; set; }
-}
-
-/// <summary>
-/// Keeps the list of windows Windows would show on its taskbar, live, using the shell hook
-/// plus WinEvents (for cloaking and show/hide, which the shell hook does not report).
-/// </summary>
 internal sealed class WindowTracker : IDisposable
 {
-    static readonly HashSet<string> IgnoredClasses =
-    [
-        "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow",
-    ];
+	private static readonly HashSet<string> IgnoredClasses = new HashSet<string> { "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow" };
 
-    readonly IntPtr _hwnd;
-    readonly uint _shellHookMessage;
-    readonly uint _ownPid = (uint)Environment.ProcessId;
-    readonly Dictionary<IntPtr, TrackedWindow> _windows = [];
-    readonly DispatcherTimer _refreshTimer;
-    readonly DispatcherTimer _safetyTimer;
-    readonly List<IntPtr> _hooks = [];
-    readonly WinEventProc _winEventProc; // kept alive: native code calls it
-    long _activation;
+	private readonly nint _hwnd;
 
-    public WindowTracker(IntPtr hwnd)
-    {
-        _hwnd = hwnd;
-        _shellHookMessage = RegisterWindowMessage("SHELLHOOK");
-        RegisterShellHookWindow(hwnd);
+	private readonly uint _shellHookMessage;
 
-        _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
-        _refreshTimer.Tick += (_, _) =>
-        {
-            _refreshTimer.Stop();
-            Refresh();
-        };
-        // Safety net for anything no notification reports.
-        _safetyTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        _safetyTimer.Tick += (_, _) => Refresh();
-        _safetyTimer.Start();
+	private readonly uint _ownPid = (uint)Environment.ProcessId;
 
-        _winEventProc = OnWinEvent;
-        // No EVENT_OBJECT_NAMECHANGE: every accessible element of every app raises it (a timer, a
-        // progress text, a web page), each one a call into this thread. Window titles come with the
-        // shell hook's HSHELL_REDRAW and every refresh, and are read again when a menu shows them.
-        foreach (var (min, max) in new[]
-                 {
-                     (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-                     (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
-                     (EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE),
-                     (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
-                 })
-        {
-            var hook = SetWinEventHook(min, max, IntPtr.Zero, _winEventProc, 0, 0,
-                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-            if (hook != IntPtr.Zero) _hooks.Add(hook);
-        }
+	private readonly Dictionary<nint, TrackedWindow> _windows = new Dictionary<nint, TrackedWindow>();
 
-        Refresh();
-        MarkActivated(GetForegroundWindow());
-    }
+	private readonly DispatcherTimer _refreshTimer;
 
-    /// <summary>The window list changed (opened, closed, grouped differently).</summary>
-    public event Action? Changed;
+	private readonly DispatcherTimer _safetyTimer;
 
-    /// <summary>A window asks for attention (it would flash on the taskbar).</summary>
-    public event Action<TrackedWindow>? AttentionRequested;
+	private readonly List<nint> _hooks = new List<nint>();
 
-    /// <summary>A tracked window became the foreground window.</summary>
-    public event Action<TrackedWindow>? Activated;
+	private readonly NativeMethods.WinEventProc _winEventProc;
 
-    public IReadOnlyCollection<TrackedWindow> Windows => _windows.Values;
+	private long _activation;
 
-    /// <summary>Logs every shell notification (started with <c>--diag</c>).</summary>
-    public static bool Diagnostics { get; } = Environment.GetCommandLineArgs().Contains("--diag");
+	private const int HSHELL_GETMINRECT = 5;
 
-    const int HSHELL_GETMINRECT = 5;
+	private readonly Dictionary<uint, int> _eventCounts = new Dictionary<uint, int>();
 
-    /// <summary>Where a window minimizing to the dock should shrink to (screen pixels), or null to leave it to Windows.</summary>
-    public Func<IntPtr, RECT?>? MinimizeTarget { get; set; }
+	public IReadOnlyCollection<TrackedWindow> Windows => _windows.Values;
 
-    /// <summary>
-    /// Windows asks the shell where a minimizing window should go (<c>HSHELL_GETMINRECT</c>): the reply
-    /// is written into the message's <c>SHELLHOOKINFO</c> (window, then rectangle). Returns 1 when answered.
-    /// </summary>
-    public IntPtr? HandleMinimizeRect(int msg, IntPtr wParam, IntPtr lParam)
-    {
-        if (msg != _shellHookMessage || _shellHookMessage == 0 || (int)wParam != HSHELL_GETMINRECT || lParam == IntPtr.Zero) return null;
-        try
-        {
-            var hwnd = Marshal.ReadIntPtr(lParam);
-            if (MinimizeTarget?.Invoke(hwnd) is not RECT r) return null;
-            int offset = IntPtr.Size;
-            Marshal.WriteInt32(lParam, offset, r.Left);
-            Marshal.WriteInt32(lParam, offset + 4, r.Top);
-            Marshal.WriteInt32(lParam, offset + 8, r.Right);
-            Marshal.WriteInt32(lParam, offset + 12, r.Bottom);
-            return (IntPtr)1;
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "Minimize target");
-            return null;
-        }
-    }
+	public static bool Diagnostics { get; } = Environment.GetCommandLineArgs().Contains("--diag");
 
-    /// <summary>Call from the owner window's WndProc; returns true when the message was ours.</summary>
-    public bool HandleMessage(int msg, IntPtr wParam, IntPtr lParam)
-    {
-        if (msg != _shellHookMessage || _shellHookMessage == 0) return false;
-        if (Diagnostics) Log.Info($"SHELLHOOK 0x{(int)wParam:X} hwnd={lParam} tracked={_windows.ContainsKey(lParam)}");
-        switch ((int)wParam)
-        {
-            case HSHELL_WINDOWACTIVATED:
-            case HSHELL_RUDEAPPACTIVATED:
-                MarkActivated(lParam);
-                break;
-            case HSHELL_FLASH:
-                if (_windows.TryGetValue(lParam, out var flashing)) AttentionRequested?.Invoke(flashing);
-                break;
-            case HSHELL_REDRAW:
-                UpdateTitle(lParam);
-                break;
-            default:
-                ScheduleRefresh();
-                break;
-        }
-        return true;
-    }
+	public Func<nint, RECT?>? MinimizeTarget { get; set; }
 
-    public void Dispose()
-    {
-        _refreshTimer.Stop();
-        _safetyTimer.Stop();
-        foreach (var hook in _hooks) UnhookWinEvent(hook);
-        _hooks.Clear();
-        DeregisterShellHookWindow(_hwnd);
-    }
+	public event Action? Changed;
 
-    /// <summary>Screen off or session locked: no safety-net polling (notifications still arrive).</summary>
-    public void SetPaused(bool paused)
-    {
-        if (paused) _safetyTimer.Stop();
-        else if (!_safetyTimer.IsEnabled) _safetyTimer.Start();
-    }
+	public event Action<TrackedWindow>? AttentionRequested;
 
-    /// <summary>Reads the window list again now (back from sleep, lock, a user switch).</summary>
-    public void RefreshNow() => Refresh();
+	public event Action<TrackedWindow>? Activated;
 
-    /// <summary>With <c>--diag</c>: how many notifications arrived, by kind, since the last call.</summary>
-    public string TakeEventCounts()
-    {
-        var text = string.Join(", ", _eventCounts.OrderByDescending(kv => kv.Value).Select(kv => $"0x{kv.Key:X}={kv.Value}"));
-        _eventCounts.Clear();
-        return text.Length > 0 ? text : "nessuno";
-    }
+	public WindowTracker(nint hwnd)
+	{
+		_hwnd = hwnd;
+		_shellHookMessage = NativeMethods.RegisterWindowMessage("SHELLHOOK");
+		NativeMethods.RegisterShellHookWindow(hwnd);
+		_refreshTimer = new DispatcherTimer
+		{
+			Interval = TimeSpan.FromMilliseconds(80.0)
+		};
+		_refreshTimer.Tick += delegate
+		{
+			_refreshTimer.Stop();
+			Refresh();
+		};
+		_safetyTimer = new DispatcherTimer
+		{
+			Interval = TimeSpan.FromSeconds(2.0)
+		};
+		_safetyTimer.Tick += delegate
+		{
+			Refresh();
+		};
+		_safetyTimer.Start();
+		_winEventProc = OnWinEvent;
+		(uint, uint)[] array = new(uint, uint)[4]
+		{
+			(3u, 3u),
+			(22u, 23u),
+			(32770u, 32771u),
+			(32791u, 32792u)
+		};
+		for (int num = 0; num < array.Length; num++)
+		{
+			(uint, uint) tuple = array[num];
+			uint item = tuple.Item1;
+			uint item2 = tuple.Item2;
+			nint num2 = NativeMethods.SetWinEventHook(item, item2, IntPtr.Zero, _winEventProc, 0u, 0u, 2u);
+			if (num2 != IntPtr.Zero)
+			{
+				_hooks.Add(num2);
+			}
+		}
+		Refresh();
+		MarkActivated(NativeMethods.GetForegroundWindow());
+	}
 
-    readonly Dictionary<uint, int> _eventCounts = [];
+	public nint? HandleMinimizeRect(int msg, nint wParam, nint lParam)
+	{
+		if (msg != _shellHookMessage || _shellHookMessage == 0 || (int)wParam != 5 || lParam == IntPtr.Zero)
+		{
+			return null;
+		}
+		try
+		{
+			nint arg = Marshal.ReadIntPtr(lParam);
+			RECT? rECT = MinimizeTarget?.Invoke(arg);
+			if (rECT.HasValue)
+			{
+				RECT valueOrDefault = rECT.GetValueOrDefault();
+				int size = IntPtr.Size;
+				Marshal.WriteInt32(lParam, size, valueOrDefault.Left);
+				Marshal.WriteInt32(lParam, size + 4, valueOrDefault.Top);
+				Marshal.WriteInt32(lParam, size + 8, valueOrDefault.Right);
+				Marshal.WriteInt32(lParam, size + 12, valueOrDefault.Bottom);
+				return 1;
+			}
+			return null;
+		}
+		catch (Exception ex)
+		{
+			Log.Error(ex, "Minimize target");
+			return null;
+		}
+	}
 
-    void OnWinEvent(IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
-    {
-        if (Diagnostics) _eventCounts[eventType] = _eventCounts.GetValueOrDefault(eventType) + 1;
-        if (idObject != OBJID_WINDOW || idChild != 0 || hwnd == IntPtr.Zero) return;
-        switch (eventType)
-        {
-            case EVENT_SYSTEM_FOREGROUND:
-                MarkActivated(hwnd);
-                break;
-            default:
-                // Only top-level windows can change the taskbar list.
-                if (_windows.ContainsKey(hwnd) || GetAncestor(hwnd, GA_ROOT) == hwnd) ScheduleRefresh();
-                break;
-        }
-    }
+	public bool HandleMessage(int msg, nint wParam, nint lParam)
+	{
+		if (msg != _shellHookMessage || _shellHookMessage == 0)
+		{
+			return false;
+		}
+		if (Diagnostics)
+		{
+			Log.Info($"SHELLHOOK 0x{wParam:X} hwnd={lParam} tracked={_windows.ContainsKey(lParam)}");
+		}
+		switch ((int)wParam)
+		{
+		case 4:
+		case 32772:
+			MarkActivated(lParam);
+			break;
+		case 32774:
+		{
+			if (_windows.TryGetValue(lParam, out TrackedWindow value))
+			{
+				this.AttentionRequested?.Invoke(value);
+			}
+			break;
+		}
+		case 6:
+			UpdateTitle(lParam);
+			break;
+		default:
+			ScheduleRefresh();
+			break;
+		}
+		return true;
+	}
 
-    void ScheduleRefresh()
-    {
-        if (!_refreshTimer.IsEnabled) _refreshTimer.Start();
-    }
+	public void Dispose()
+	{
+		_refreshTimer.Stop();
+		_safetyTimer.Stop();
+		foreach (nint hook in _hooks)
+		{
+			NativeMethods.UnhookWinEvent(hook);
+		}
+		_hooks.Clear();
+		NativeMethods.DeregisterShellHookWindow(_hwnd);
+	}
 
-    void MarkActivated(IntPtr hwnd)
-    {
-        if (!_windows.TryGetValue(hwnd, out var window))
-        {
-            // Possibly a window we have not seen yet (just created): pick it up first.
-            Refresh();
-            if (!_windows.TryGetValue(hwnd, out window)) return;
-        }
-        window.LastActivated = ++_activation;
-        Activated?.Invoke(window);
-    }
+	public void SetPaused(bool paused)
+	{
+		if (paused)
+		{
+			_safetyTimer.Stop();
+		}
+		else if (!_safetyTimer.IsEnabled)
+		{
+			_safetyTimer.Start();
+		}
+	}
 
-    void UpdateTitle(IntPtr hwnd)
-    {
-        if (_windows.TryGetValue(hwnd, out var window)) window.Title = GetWindowTitle(hwnd);
-    }
+	public void RefreshNow()
+	{
+		Refresh();
+	}
 
-    void Refresh()
-    {
-        var seen = new List<IntPtr>();
-        EnumWindows((hwnd, _) =>
-        {
-            if (IsTaskbarWindow(hwnd)) seen.Add(hwnd);
-            return true;
-        }, IntPtr.Zero);
+	public string TakeEventCounts()
+	{
+		string text = string.Join(", ", from kv in _eventCounts
+			orderby kv.Value descending
+			select $"0x{kv.Key:X}={kv.Value}");
+		_eventCounts.Clear();
+		if (text.Length <= 0)
+		{
+			return "nessuno";
+		}
+		return text;
+	}
 
-        bool changed = false;
-        var alive = new HashSet<IntPtr>(seen);
-        foreach (var gone in _windows.Keys.Where(h => !alive.Contains(h)).ToList())
-        {
-            _windows.Remove(gone);
-            changed = true;
-        }
+	private void OnWinEvent(nint hook, uint eventType, nint hwnd, int idObject, int idChild, uint thread, uint time)
+	{
+		if (Diagnostics)
+		{
+			_eventCounts[eventType] = _eventCounts.GetValueOrDefault(eventType) + 1;
+		}
+		if (idObject == 0 && idChild == 0 && hwnd != IntPtr.Zero)
+		{
+			if (eventType == 3)
+			{
+				MarkActivated(hwnd);
+			}
+			else if (_windows.ContainsKey(hwnd) || NativeMethods.GetAncestor(hwnd, 2u) == hwnd)
+			{
+				ScheduleRefresh();
+			}
+		}
+	}
 
-        // EnumWindows walks top to bottom of the z-order: give unseen windows an activation
-        // order that matches it, so "most recently used" is right from the first frame.
-        for (int i = seen.Count - 1; i >= 0; i--)
-        {
-            var hwnd = seen[i];
-            if (_windows.TryGetValue(hwnd, out var existing))
-            {
-                existing.Title = GetWindowTitle(hwnd);
-                continue;
-            }
-            var window = new TrackedWindow(hwnd, AppIdentity.FromWindow(hwnd, GetClassName(hwnd)))
-            {
-                Title = GetWindowTitle(hwnd),
-                LastActivated = ++_activation,
-            };
-            _windows.Add(hwnd, window);
-            changed = true;
-        }
+	private void ScheduleRefresh()
+	{
+		if (!_refreshTimer.IsEnabled)
+		{
+			_refreshTimer.Start();
+		}
+	}
 
-        if (changed) Changed?.Invoke();
-    }
+	private void MarkActivated(nint hwnd)
+	{
+		if (!_windows.TryGetValue(hwnd, out TrackedWindow value))
+		{
+			Refresh();
+			if (!_windows.TryGetValue(hwnd, out value))
+			{
+				return;
+			}
+		}
+		value.LastActivated = ++_activation;
+		this.Activated?.Invoke(value);
+	}
 
-    /// <summary>The taskbar's rules: visible, not cloaked, unowned, not a tool window — unless it opts in with WS_EX_APPWINDOW.</summary>
-    bool IsTaskbarWindow(IntPtr hwnd)
-    {
-        if (hwnd == _hwnd || !IsWindowVisible(hwnd)) return false;
-        GetWindowThreadProcessId(hwnd, out uint pid);
-        if (pid == _ownPid) return false;
+	private void UpdateTitle(nint hwnd)
+	{
+		if (_windows.TryGetValue(hwnd, out TrackedWindow value))
+		{
+			value.Title = NativeMethods.GetWindowTitle(hwnd);
+		}
+	}
 
-        long ex = (long)GetWindowLongPtr(hwnd, GWL_EXSTYLE);
-        bool appWindow = (ex & WS_EX_APPWINDOW) != 0;
-        if (!appWindow)
-        {
-            if (GetWindow(hwnd, GW_OWNER) != IntPtr.Zero) return false;
-            if ((ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0) return false;
-            if (GetWindowTextLength(hwnd) == 0) return false;
-        }
-        if (IsCloaked(hwnd)) return false;
-        return !IgnoredClasses.Contains(GetClassName(hwnd));
-    }
+	private void Refresh()
+	{
+		List<nint> seen = new List<nint>();
+		NativeMethods.EnumWindows(delegate(nint hwnd, nint _)
+		{
+			if (IsTaskbarWindow(hwnd))
+			{
+				seen.Add(hwnd);
+			}
+			return true;
+		}, IntPtr.Zero);
+		bool flag = false;
+		HashSet<nint> alive = new HashSet<nint>(seen);
+		foreach (nint item in _windows.Keys.Where((nint h) => !alive.Contains(h)).ToList())
+		{
+			_windows.Remove(item);
+			flag = true;
+		}
+		for (int num = seen.Count - 1; num >= 0; num--)
+		{
+			nint num2 = seen[num];
+			if (_windows.TryGetValue(num2, out TrackedWindow value))
+			{
+				value.Title = NativeMethods.GetWindowTitle(num2);
+			}
+			else
+			{
+				TrackedWindow value2 = new TrackedWindow(num2, AppIdentity.FromWindow(num2, NativeMethods.GetClassName(num2)))
+				{
+					Title = NativeMethods.GetWindowTitle(num2),
+					LastActivated = ++_activation
+				};
+				_windows.Add(num2, value2);
+				flag = true;
+			}
+		}
+		if (flag)
+		{
+			this.Changed?.Invoke();
+		}
+	}
+
+	private bool IsTaskbarWindow(nint hwnd)
+	{
+		if (hwnd == _hwnd || !NativeMethods.IsWindowVisible(hwnd))
+		{
+			return false;
+		}
+		NativeMethods.GetWindowThreadProcessId(hwnd, out var processId);
+		if (processId == _ownPid)
+		{
+			return false;
+		}
+		long num = NativeMethods.GetWindowLongPtr(hwnd, -20);
+		if ((num & 0x40000) == 0)
+		{
+			if (NativeMethods.GetWindow(hwnd, 4u) != IntPtr.Zero)
+			{
+				return false;
+			}
+			if ((num & 0x8000080) != 0L)
+			{
+				return false;
+			}
+			if (NativeMethods.GetWindowTextLength(hwnd) == 0)
+			{
+				return false;
+			}
+		}
+		if (NativeMethods.IsCloaked(hwnd))
+		{
+			return false;
+		}
+		return !IgnoredClasses.Contains(NativeMethods.GetClassName(hwnd));
+	}
 }

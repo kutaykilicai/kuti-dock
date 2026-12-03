@@ -3,333 +3,433 @@ using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
 using System.Windows.Shapes;
 using KutiDock.Buds;
 using KutiDock.Core.Buds;
 
-namespace KutiDock.Tiles
+namespace KutiDock.Tiles;
+
+internal sealed class BudsTile : Tile, IDisposable
 {
-    /// <summary>
-    /// Galaxy Buds 3 Pro dock kartı: bağlantı durumu + L/R pil özeti.
-    /// Bağlı değilse tıkla -> ses bağlantısı kur; bağlıysa tıkla -> Apple HIG denetim panelini aç;
-    /// cihaz seçilmemişse -> Ayarlar'ı aç. Sağ tık menüsünde "Bağlantıyı kes" vardır.
-    /// </summary>
-    internal sealed class BudsTile : Tile, IDisposable
-    {
-        static readonly ConditionalWeakTable<Services, BudsTile> ActiveByServices = new();
+	private static readonly ConditionalWeakTable<Services, BudsTile> ActiveByServices = new ConditionalWeakTable<Services, BudsTile>();
 
-        public override string Id => "buds";
+	private readonly Action _openSettings;
 
-        readonly Action _openSettings;
-        readonly Ellipse _dot;
-        readonly TextBlock _state;
-        readonly BudsAudio _audio = new();
-        readonly BudsSpp _spp = new();
+	private readonly Ellipse _dot;
 
-        BudsPanel _panel;
-        Window _ownerWindow;
-        DateTime _nextPoll = DateTime.MinValue;
-        bool _pollBusy, _actionBusy, _disconnecting, _disposed;
-        bool _audioFound, _audioConnected, _ringing, _lastDisconnectFailed;
-        BudsSppState _sppState = BudsSppState.Disconnected;
-        BudsStatus _status = BudsStatus.Empty;
+	private readonly TextBlock _state;
 
-        public BudsTile(Services s, Theme t, Action openSettings) : base(s, t)
-        {
-            _openSettings = openSettings;
+	private readonly BudsAudio _audio = new BudsAudio();
 
-            if (ActiveByServices.TryGetValue(s, out var prev) && !ReferenceEquals(prev, this))
-            {
-                try { prev.Dispose(); } catch (Exception) { }
-            }
-            ActiveByServices.AddOrUpdate(s, this);
+	private readonly BudsSpp _spp = new BudsSpp();
 
-            _dot = new Ellipse
-            {
-                Width = 8 * K,
-                Height = 8 * K,
-                Fill = t.FgDim,
-                Margin = new Thickness(0, 0, 6 * K, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            _state = Txt("", 10, true);
-            Child = Row(_dot, Col(Txt("Buds", 11, w: FontWeights.SemiBold), _state));
+	private BudsPanel _panel;
 
-            OnClick(OnLeftClick);
-            Ui.PressEffect(this);
-            ContextMenu = BuildMenu();
+	private Window _ownerWindow;
 
-            _spp.Changed += OnSppChanged;
-            Loaded += OnLoaded;
-            Dispatcher.ShutdownStarted += OnShutdownStarted;
+	private DateTime _nextPoll = DateTime.MinValue;
 
-            Render();
-            Refresh();
-        }
+	private bool _pollBusy;
 
-        ContextMenu BuildMenu()
-        {
-            var m = new ContextMenu();
-            OutsideCloser.Attach(m, S.Settings.Edge);
+	private bool _actionBusy;
 
-            var openPanel = new MenuItem { Header = "Paneli aç" };
-            openPanel.Click += (_, _) => OpenPanel();
+	private bool _disconnecting;
 
-            var connect = new MenuItem { Header = "Bağlan" };
-            connect.Click += (_, _) => _ = ConnectAsync();
+	private bool _disposed;
 
-            var disconnect = new MenuItem { Header = "Bağlantıyı kes" };
-            disconnect.Click += (_, _) => _ = DisconnectAsync();
+	private bool _audioFound;
 
-            var settings = new MenuItem { Header = "Galaxy Buds ayarları…" };
-            settings.Click += (_, _) => _openSettings();
+	private bool _audioConnected;
 
-            m.Opened += (_, _) =>
-            {
-                bool configured = TryConfiguredDevice(out _, out _);
-                openPanel.IsEnabled = configured && _audioConnected;
-                connect.IsEnabled = configured && !_audioConnected && !_actionBusy;
-                disconnect.IsEnabled = configured && _audioConnected && !_actionBusy;
-            };
+	private bool _ringing;
 
-            m.Items.Add(openPanel);
-            m.Items.Add(connect);
-            m.Items.Add(disconnect);
-            m.Items.Add(new Separator());
-            m.Items.Add(settings);
-            return m;
-        }
+	private bool _lastDisconnectFailed;
 
-        void OnLoaded(object sender, RoutedEventArgs e)
-        {
-            if (_disposed || _ownerWindow != null) return;
-            _ownerWindow = Window.GetWindow(this);
-            if (_ownerWindow != null)
-                _ownerWindow.Closed += OnOwnerClosed;
-        }
+	private BudsSppState _sppState;
 
-        void OnOwnerClosed(object sender, EventArgs e) => Dispose();
-        void OnShutdownStarted(object sender, EventArgs e) => Dispose();
+	private BudsStatus _status = BudsStatus.Empty;
 
-        public override void Refresh()
-        {
-            if (_disposed || _pollBusy || _actionBusy || DateTime.UtcNow < _nextPoll) return;
-            _nextPoll = DateTime.UtcNow.AddSeconds(3);
-            _ = PollAsync();
-        }
+	public override string Id => "buds";
 
-        async Task PollAsync()
-        {
-            if (_disposed) return;
-            if (!TryConfiguredDevice(out ulong addr, out string name))
-            {
-                _audioFound = false;
-                _audioConnected = false;
-                _spp.SetTarget(0, false);
-                Render();
-                return;
-            }
+	public BudsTile(Services s, Theme t, Action openSettings)
+		: base(s, t)
+	{
+		_openSettings = openSettings;
+		if (ActiveByServices.TryGetValue(s, out var value) && value != this)
+		{
+			try
+			{
+				value.Dispose();
+			}
+			catch (Exception)
+			{
+			}
+		}
+		ActiveByServices.AddOrUpdate(s, this);
+		_dot = new Ellipse
+		{
+			Width = 8.0 * K,
+			Height = 8.0 * K,
+			Fill = t.FgDim,
+			Margin = new Thickness(0.0, 0.0, 6.0 * K, 0.0),
+			VerticalAlignment = VerticalAlignment.Center
+		};
+		_state = Txt("", 10.0, dim: true);
+		Child = Tile.Row(_dot, Tile.Col(Txt("Buds", 11.0, dim: false, FontWeights.SemiBold), _state));
+		OnClick(OnLeftClick);
+		Ui.PressEffect(this);
+		base.ContextMenu = BuildMenu();
+		_spp.Changed += OnSppChanged;
+		base.Loaded += OnLoaded;
+		base.Dispatcher.ShutdownStarted += OnShutdownStarted;
+		Render();
+		Refresh();
+	}
 
-            _pollBusy = true;
-            try
-            {
-                var st = await Task.Run(() => _audio.Query(addr, name));
-                if (_disposed) return;
-                _audioFound = st.Found;
-                _audioConnected = st.Connected;
-                if (!_audioConnected) _lastDisconnectFailed = false;
-                if (!st.Connected) _ringing = false;
-                _spp.SetTarget(addr, st.Connected);
-                Render();
-            }
-            catch (Exception) { }
-            finally
-            {
-                _pollBusy = false;
-            }
-        }
+	private ContextMenu BuildMenu()
+	{
+		ContextMenu contextMenu = new ContextMenu();
+		OutsideCloser.Attach(contextMenu, S.Settings.Edge);
+		MenuItem openPanel = new MenuItem
+		{
+			Header = "Paneli aç"
+		};
+		openPanel.Click += delegate
+		{
+			OpenPanel();
+		};
+		MenuItem connect = new MenuItem
+		{
+			Header = "Bağlan"
+		};
+		connect.Click += delegate
+		{
+			ConnectAsync();
+		};
+		MenuItem disconnect = new MenuItem
+		{
+			Header = "Bağlantıyı kes"
+		};
+		disconnect.Click += delegate
+		{
+			DisconnectAsync();
+		};
+		MenuItem menuItem = new MenuItem
+		{
+			Header = "Galaxy Buds ayarları…"
+		};
+		menuItem.Click += delegate
+		{
+			_openSettings();
+		};
+		contextMenu.Opened += delegate
+		{
+			ulong addr;
+			string name;
+			bool flag = TryConfiguredDevice(out addr, out name);
+			openPanel.IsEnabled = flag && _audioConnected;
+			connect.IsEnabled = flag && !_audioConnected && !_actionBusy;
+			disconnect.IsEnabled = flag && _audioConnected && !_actionBusy;
+		};
+		contextMenu.Items.Add(openPanel);
+		contextMenu.Items.Add(connect);
+		contextMenu.Items.Add(disconnect);
+		contextMenu.Items.Add(new Separator());
+		contextMenu.Items.Add(menuItem);
+		return contextMenu;
+	}
 
-        void OnSppChanged(BudsSppState sppState, BudsStatus status)
-        {
-            if (_disposed) return;
-            try
-            {
-                Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    if (_disposed) return;
-                    _sppState = sppState;
-                    _status = status;
-                    if (sppState != BudsSppState.Connected) _ringing = false;
-                    Render();
-                    if (_panel?.Popup.IsOpen == true)
-                        _panel.Update(_sppState, _status, _ringing);
-                }));
-            }
-            catch (Exception) { }
-        }
+	private void OnLoaded(object sender, RoutedEventArgs e)
+	{
+		if (!_disposed && _ownerWindow == null)
+		{
+			_ownerWindow = Window.GetWindow(this);
+			if (_ownerWindow != null)
+			{
+				_ownerWindow.Closed += OnOwnerClosed;
+			}
+		}
+	}
 
-        void OnLeftClick()
-        {
-            if (_disposed) return;
-            if (!TryConfiguredDevice(out _, out _))
-            {
-                _openSettings();
-                return;
-            }
-            if (_actionBusy) return;
-            if (_audioConnected)
-                TogglePanel();
-            else
-                _ = ConnectAsync();
-        }
+	private void OnOwnerClosed(object sender, EventArgs e)
+	{
+		Dispose();
+	}
 
-        void TogglePanel()
-        {
-            if (_panel?.Popup.IsOpen == true)
-            {
-                _panel.Popup.IsOpen = false;
-                return;
-            }
-            OpenPanel();
-        }
+	private void OnShutdownStarted(object sender, EventArgs e)
+	{
+		Dispose();
+	}
 
-        void OpenPanel()
-        {
-            if (_disposed || !TryConfiguredDevice(out _, out string name)) return;
-            if (_panel?.Popup != null) _panel.Popup.IsOpen = false;
-            _panel = new BudsPanel(
-                this,
-                S.Settings.Edge,
-                name,
-                S.Settings.BudsAdaptiveExperimental,
-                _sppState,
-                _status,
-                _ringing,
-                mode => _ = _spp.SendAsync(BudsCommands.SetNoiseControl(mode)),
-                ring =>
-                {
-                    _ringing = ring;
-                    _ = _spp.SendAsync(ring ? BudsCommands.FindStart() : BudsCommands.FindStop());
-                    _panel?.Update(_sppState, _status, _ringing);
-                },
-                () =>
-                {
-                    if (_panel?.Popup != null) _panel.Popup.IsOpen = false;
-                    _ = DisconnectAsync();
-                });
-            _panel.Popup.IsOpen = true;
-        }
+	public override void Refresh()
+	{
+		if (!_disposed && !_pollBusy && !_actionBusy && !(DateTime.UtcNow < _nextPoll))
+		{
+			_nextPoll = DateTime.UtcNow.AddSeconds(3.0);
+			PollAsync();
+		}
+	}
 
-        async Task ConnectAsync()
-        {
-            if (_disposed || _actionBusy) return;
-            if (!TryConfiguredDevice(out ulong addr, out string name))
-            {
-                _openSettings();
-                return;
-            }
-            _actionBusy = true;
-            Render();
-            try
-            {
-                await Task.Run(() => _audio.Connect(addr, name));
-                await Task.Delay(1200);
-            }
-            catch (Exception) { }
-            finally
-            {
-                _actionBusy = false;
-                _nextPoll = DateTime.MinValue;
-            }
-            await PollAsync();
-        }
+	private async Task PollAsync()
+	{
+		if (_disposed)
+		{
+			return;
+		}
+		if (!TryConfiguredDevice(out var addr, out var name))
+		{
+			_audioFound = false;
+			_audioConnected = false;
+			_spp.SetTarget(0uL, audioConnected: false);
+			Render();
+			return;
+		}
+		_pollBusy = true;
+		try
+		{
+			BudsAudioState budsAudioState = await Task.Run(() => _audio.Query(addr, name));
+			if (!_disposed)
+			{
+				_audioFound = budsAudioState.Found;
+				_audioConnected = budsAudioState.Connected;
+				if (!_audioConnected)
+				{
+					_lastDisconnectFailed = false;
+				}
+				if (!budsAudioState.Connected)
+				{
+					_ringing = false;
+				}
+				_spp.SetTarget(addr, budsAudioState.Connected);
+				Render();
+			}
+		}
+		catch (Exception)
+		{
+		}
+		finally
+		{
+			_pollBusy = false;
+		}
+	}
 
-        async Task DisconnectAsync()
-        {
-            if (_disposed || _actionBusy) return;
-            if (!TryConfiguredDevice(out ulong addr, out string name)) return;
-            _actionBusy = true;
-            _disconnecting = true;
-            _lastDisconnectFailed = false;
-            _ringing = false;
-            if (_panel?.Popup != null) _panel.Popup.IsOpen = false;
-            _spp.SetTarget(addr, false); // SPP soketini önce kapat
-            Render();
-            try
-            {
-                await Task.Delay(200);
-                bool ok = await Task.Run(() => _audio.Disconnect(addr, name));
-                await Task.Delay(400);
-                _lastDisconnectFailed = !ok;
-            }
-            catch (Exception) { }
-            finally
-            {
-                _actionBusy = false;
-                _disconnecting = false;
-                _nextPoll = DateTime.MinValue;
-            }
-            await PollAsync();
-        }
+	private void OnSppChanged(BudsSppState sppState, BudsStatus status)
+	{
+		if (_disposed)
+		{
+			return;
+		}
+		try
+		{
+			base.Dispatcher.BeginInvoke((Action)delegate
+			{
+				if (!_disposed)
+				{
+					_sppState = sppState;
+					_status = status;
+					if (sppState != BudsSppState.Connected)
+					{
+						_ringing = false;
+					}
+					Render();
+					BudsPanel panel = _panel;
+					if (panel != null && panel.Popup.IsOpen)
+					{
+						_panel.Update(_sppState, _status, _ringing);
+					}
+				}
+			});
+		}
+		catch (Exception)
+		{
+		}
+	}
 
-        bool TryConfiguredDevice(out ulong addr, out string name)
-        {
-            name = S.Settings.BudsName ?? "";
-            if (BudsAddress.TryParse(S.Settings.BudsAddress, out addr) && addr != 0)
-                return true;
-            addr = 0;
-            return false;
-        }
+	private void OnLeftClick()
+	{
+		if (_disposed)
+		{
+			return;
+		}
+		if (!TryConfiguredDevice(out var _, out var _))
+		{
+			_openSettings();
+		}
+		else if (!_actionBusy)
+		{
+			if (_audioConnected)
+			{
+				TogglePanel();
+			}
+			else
+			{
+				ConnectAsync();
+			}
+		}
+	}
 
-        void Render()
-        {
-            bool configured = TryConfiguredDevice(out _, out string name);
-            string text = _disconnecting
-                ? "Kesiliyor…"
-                : _lastDisconnectFailed && _audioConnected
-                    ? "Kesilemedi"
-                    : BudsStatusFormat.TileStateText(configured, _audioFound, _actionBusy, _audioConnected, _sppState, _status);
-            _state.Text = text;
+	private void TogglePanel()
+	{
+		BudsPanel panel = _panel;
+		if (panel != null && panel.Popup.IsOpen)
+		{
+			_panel.Popup.IsOpen = false;
+		}
+		else
+		{
+			OpenPanel();
+		}
+	}
 
-            if (!configured)
-            {
-                _dot.Fill = T.FgDim;
-                _state.Foreground = T.FgDim;
-                ToolTip = "Galaxy Buds: aygıt seçilmedi. Tıkla: ayarlar";
-                return;
-            }
+	private void OpenPanel()
+	{
+		if (_disposed || !TryConfiguredDevice(out var _, out var name))
+		{
+			return;
+		}
+		if (_panel?.Popup != null)
+		{
+			_panel.Popup.IsOpen = false;
+		}
+		_panel = new BudsPanel(this, S.Settings.Edge, name, S.Settings.BudsAdaptiveExperimental, _sppState, _status, _ringing, delegate(BudsNoiseMode mode)
+		{
+			_spp.SendAsync(BudsCommands.SetNoiseControl(mode));
+		}, delegate(bool ring)
+		{
+			_ringing = ring;
+			_spp.SendAsync(ring ? BudsCommands.FindStart() : BudsCommands.FindStop());
+			_panel?.Update(_sppState, _status, _ringing);
+		}, delegate
+		{
+			if (_panel?.Popup != null)
+			{
+				_panel.Popup.IsOpen = false;
+			}
+			DisconnectAsync();
+		});
+		_panel.Popup.IsOpen = true;
+	}
 
-            if (_actionBusy)
-            {
-                _dot.Fill = Theme.Orange;
-                _state.Foreground = T.FgDim;
-                ToolTip = $"{(string.IsNullOrWhiteSpace(name) ? "Galaxy Buds" : name)}: işlem yapılıyor…";
-                return;
-            }
+	private async Task ConnectAsync()
+	{
+		if (_disposed || _actionBusy)
+		{
+			return;
+		}
+		if (!TryConfiguredDevice(out var addr, out var name))
+		{
+			_openSettings();
+			return;
+		}
+		_actionBusy = true;
+		Render();
+		try
+		{
+			await Task.Run(() => _audio.Connect(addr, name));
+			await Task.Delay(1200);
+		}
+		catch (Exception)
+		{
+		}
+		finally
+		{
+			_actionBusy = false;
+			_nextPoll = DateTime.MinValue;
+		}
+		await PollAsync();
+	}
 
-            _dot.Fill = _audioConnected ? Theme.Green : T.FgDim;
-            _state.Foreground = T.FgDim; // "Resmi uygulama bağlı" da dahil gri, hata rengi değil
-            string label = string.IsNullOrWhiteSpace(name) ? "Galaxy Buds" : name;
-            ToolTip = !_audioFound
-                ? $"{label}: ses aygıtı bulunamadı"
-                : _lastDisconnectFailed && _audioConnected
-                    ? $"{label}: bağlantı kesilemedi"
-                    : !_audioConnected
-                        ? $"{label}: Bağlı değil. Tıkla: bağlan"
-                        : $"{label}: {text}. Tıkla: denetim paneli";
-        }
+	private async Task DisconnectAsync()
+	{
+		if (_disposed || _actionBusy || !TryConfiguredDevice(out var addr, out var name))
+		{
+			return;
+		}
+		_actionBusy = true;
+		_disconnecting = true;
+		_lastDisconnectFailed = false;
+		_ringing = false;
+		if (_panel?.Popup != null)
+		{
+			_panel.Popup.IsOpen = false;
+		}
+		_spp.SetTarget(addr, audioConnected: false);
+		Render();
+		try
+		{
+			await Task.Delay(200);
+			bool ok = await Task.Run(() => _audio.Disconnect(addr, name));
+			await Task.Delay(400);
+			_lastDisconnectFailed = !ok;
+		}
+		catch (Exception)
+		{
+		}
+		finally
+		{
+			_actionBusy = false;
+			_disconnecting = false;
+			_nextPoll = DateTime.MinValue;
+		}
+		await PollAsync();
+	}
 
-        public void Dispose()
-        {
-            if (_disposed) return;
-            _disposed = true;
-            _spp.Changed -= OnSppChanged;
-            Loaded -= OnLoaded;
-            Dispatcher.ShutdownStarted -= OnShutdownStarted;
-            if (_ownerWindow != null) _ownerWindow.Closed -= OnOwnerClosed;
-            if (_panel?.Popup != null) _panel.Popup.IsOpen = false;
-            _spp.Dispose();
-        }
-    }
+	private bool TryConfiguredDevice(out ulong addr, out string name)
+	{
+		name = S.Settings.BudsName ?? "";
+		if (BudsAddress.TryParse(S.Settings.BudsAddress, out addr) && addr != 0L)
+		{
+			return true;
+		}
+		addr = 0uL;
+		return false;
+	}
+
+	private void Render()
+	{
+		ulong addr;
+		string name;
+		bool flag = TryConfiguredDevice(out addr, out name);
+		string text = (_disconnecting ? "Kesiliyor…" : ((_lastDisconnectFailed && _audioConnected) ? "Kesilemedi" : BudsStatusFormat.TileStateText(flag, _audioFound, _actionBusy, _audioConnected, _sppState, _status)));
+		_state.Text = text;
+		if (!flag)
+		{
+			_dot.Fill = T.FgDim;
+			_state.Foreground = T.FgDim;
+			base.ToolTip = "Galaxy Buds: aygıt seçilmedi. Tıkla: ayarlar";
+		}
+		else if (_actionBusy)
+		{
+			_dot.Fill = Theme.Orange;
+			_state.Foreground = T.FgDim;
+			base.ToolTip = (string.IsNullOrWhiteSpace(name) ? "Galaxy Buds" : name) + ": işlem yapılıyor…";
+		}
+		else
+		{
+			_dot.Fill = (_audioConnected ? Theme.Green : T.FgDim);
+			_state.Foreground = T.FgDim;
+			string text2 = (string.IsNullOrWhiteSpace(name) ? "Galaxy Buds" : name);
+			base.ToolTip = ((!_audioFound) ? (text2 + ": ses aygıtı bulunamadı") : ((_lastDisconnectFailed && _audioConnected) ? (text2 + ": bağlantı kesilemedi") : ((!_audioConnected) ? (text2 + ": Bağlı değil. Tıkla: bağlan") : (text2 + ": " + text + ". Tıkla: denetim paneli"))));
+		}
+	}
+
+	public void Dispose()
+	{
+		if (!_disposed)
+		{
+			_disposed = true;
+			_spp.Changed -= OnSppChanged;
+			base.Loaded -= OnLoaded;
+			base.Dispatcher.ShutdownStarted -= OnShutdownStarted;
+			if (_ownerWindow != null)
+			{
+				_ownerWindow.Closed -= OnOwnerClosed;
+			}
+			if (_panel?.Popup != null)
+			{
+				_panel.Popup.IsOpen = false;
+			}
+			_spp.Dispose();
+		}
+	}
 }

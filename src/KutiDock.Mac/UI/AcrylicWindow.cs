@@ -1,5 +1,4 @@
-// Gravitone kaynak kodu (https://github.com/lupanostefano/Gravitone), Copyright (c) 2026 Stefano Lupano, MIT Lisansı.
-// Kuti Dock için uyarlandı (ad, veri klasörü, Türkçe arayüz, Kuti widget entegrasyonu). Lisans: LICENSE-Gravitone.txt
+using System;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
@@ -7,146 +6,169 @@ using System.Windows.Media;
 using System.Windows.Shell;
 using KutiDock.Mac.Core;
 using KutiDock.Mac.Interop;
-using static KutiDock.Mac.Interop.NativeMethods;
 
 namespace KutiDock.Mac.UI;
 
-/// <summary>
-/// A non-layered, never-activated window with the real Windows 11 acrylic backdrop from DWM
-/// (layered windows cannot have it). WPF content drawn on it sits on top of the glass.
-/// </summary>
 internal abstract class AcrylicWindow : Window
 {
-    readonly bool _rounded;
+	private readonly bool _rounded;
 
-    protected AcrylicWindow(bool rounded)
-    {
-        _rounded = rounded;
-        ShowInTaskbar = false;
-        ShowActivated = false;
-        Topmost = true;
-        ResizeMode = ResizeMode.NoResize;
-        WindowStartupLocation = WindowStartupLocation.Manual;
-        Left = -32000;
-        Top = -32000;
-        Width = 10;
-        Height = 10;
-        Background = Brushes.Transparent;
-        WindowChrome.SetWindowChrome(this, new WindowChrome
-        {
-            CaptionHeight = 0,
-            GlassFrameThickness = new Thickness(-1),
-            ResizeBorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(0),
-            UseAeroCaptionButtons = false,
-        });
-    }
+	private RECT _bounds;
 
-    public IntPtr Handle { get; private set; }
+	public nint Handle { get; private set; }
 
-    RECT _bounds;
+	protected virtual uint AcrylicFallbackTintAbgr
+	{
+		get
+		{
+			if (!Theme.IsDark)
+			{
+				return 3505780730u;
+			}
+			return 3457423394u;
+		}
+	}
 
-    /// <summary>DWMWA_SYSTEMBACKDROP_TYPE desteklenmiyorsa (ör. Windows 10) SetWindowCompositionAttribute için ABGR tonu.</summary>
-    protected virtual uint AcrylicFallbackTintAbgr => Theme.IsDark ? 0xCE141822u : 0xD0F5F7FAu;
+	protected AcrylicWindow(bool rounded)
+	{
+		_rounded = rounded;
+		base.ShowInTaskbar = false;
+		base.ShowActivated = false;
+		base.Topmost = true;
+		base.ResizeMode = ResizeMode.NoResize;
+		base.WindowStartupLocation = WindowStartupLocation.Manual;
+		base.Left = -32000.0;
+		base.Top = -32000.0;
+		base.Width = 10.0;
+		base.Height = 10.0;
+		base.Background = Brushes.Transparent;
+		WindowChrome.SetWindowChrome(this, new WindowChrome
+		{
+			CaptionHeight = 0.0,
+			GlassFrameThickness = new Thickness(-1.0),
+			ResizeBorderThickness = new Thickness(0.0),
+			CornerRadius = new CornerRadius(0.0),
+			UseAeroCaptionButtons = false
+		});
+	}
 
-    /// <summary>Moves the glass, in physical screen pixels.</summary>
-    public void SetBounds(RECT r)
-    {
-        if (Handle == IntPtr.Zero || r.Equals(_bounds)) return;
-        _bounds = r;
-        SetWindowPos(Handle, IntPtr.Zero, r.Left, r.Top, Math.Max(1, r.Width), Math.Max(1, r.Height),
-            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
-    }
+	public void SetBounds(RECT r)
+	{
+		if (Handle != IntPtr.Zero && !r.Equals(_bounds))
+		{
+			_bounds = r;
+			NativeMethods.SetWindowPos(Handle, IntPtr.Zero, r.Left, r.Top, Math.Max(1, r.Width), Math.Max(1, r.Height), 532u);
+		}
+	}
 
-    /// <summary>After sleep, unlock or a display change DWM may draw the glass as inactive (a flat colour).</summary>
-    public void Reactivate()
-    {
-        if (Handle != IntPtr.Zero) SendMessage(Handle, WM_NCACTIVATE, 1, IntPtr.Zero);
-    }
+	public void Reactivate()
+	{
+		if (Handle != IntPtr.Zero)
+		{
+			NativeMethods.SendMessage(Handle, 134, 1, IntPtr.Zero);
+		}
+	}
 
-    protected override void OnSourceInitialized(EventArgs e)
-    {
-        base.OnSourceInitialized(e);
-        Handle = new WindowInteropHelper(this).Handle;
-        // Moved onto a monitor with another scale, WPF resizes the window to what it thinks it should be.
-        DpiChanged += (_, _) => Dispatcher.BeginInvoke(() =>
-        {
-            var wanted = _bounds;
-            _bounds = default;
-            if (wanted.Width > 0) SetBounds(wanted);
-        });
-        MakeToolWindow(Handle);
-        // Without a system menu DWM draws no caption buttons on the glass.
-        long style = (long)GetWindowLongPtr(Handle, GWL_STYLE);
-        SetWindowLongPtr(Handle, GWL_STYLE, (IntPtr)(style & ~(WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)));
+	protected override void OnSourceInitialized(EventArgs e)
+	{
+		base.OnSourceInitialized(e);
+		Handle = new WindowInteropHelper(this).Handle;
+		base.DpiChanged += delegate
+		{
+			base.Dispatcher.BeginInvoke((Action)delegate
+			{
+				RECT bounds = _bounds;
+				_bounds = default(RECT);
+				if (bounds.Width > 0)
+				{
+					SetBounds(bounds);
+				}
+			});
+		};
+		NativeMethods.MakeToolWindow(Handle);
+		long num = NativeMethods.GetWindowLongPtr(Handle, -16);
+		NativeMethods.SetWindowLongPtr(Handle, -16, (nint)(num & -720897));
+		HwndSource hwndSource = HwndSource.FromHwnd(Handle);
+		hwndSource.CompositionTarget.BackgroundColor = Colors.Transparent;
+		hwndSource.AddHook(AcrylicWndProc);
+		MARGINS margins = new MARGINS
+		{
+			Left = -1,
+			Right = -1,
+			Top = -1,
+			Bottom = -1
+		};
+		NativeMethods.DwmExtendFrameIntoClientArea(Handle, ref margins);
+		int value = ((!_rounded) ? 1 : 2);
+		NativeMethods.DwmSetWindowAttribute(Handle, 33, ref value, 4);
+		ApplyTheme();
+	}
 
-        var source = HwndSource.FromHwnd(Handle)!;
-        source.CompositionTarget.BackgroundColor = Colors.Transparent;
-        source.AddHook(AcrylicWndProc);
+	protected override void OnContentRendered(EventArgs e)
+	{
+		base.OnContentRendered(e);
+		NativeMethods.SendMessage(Handle, 134, 1, IntPtr.Zero);
+	}
 
-        var margins = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
-        DwmExtendFrameIntoClientArea(Handle, ref margins);
-        int corner = _rounded ? DWMWCP_ROUND : DWMWCP_DONOTROUND;
-        DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
-        ApplyTheme();
-    }
+	protected void ApplyGlassTheme(int border)
+	{
+		if (Handle == IntPtr.Zero)
+		{
+			return;
+		}
+		int value = (Theme.IsDark ? 1 : 0);
+		NativeMethods.DwmSetWindowAttribute(Handle, 20, ref value, 4);
+		NativeMethods.DwmSetWindowAttribute(Handle, 34, ref border, 4);
+		if (Theme.TransparencyEnabled)
+		{
+			if (GlassInterop.SetSystemBackdrop(Handle, 3) != 0)
+			{
+				GlassInterop.SetBlur(Handle, on: true, AcrylicFallbackTintAbgr);
+			}
+			else
+			{
+				GlassInterop.SetBlur(Handle, on: false);
+			}
+		}
+		else
+		{
+			GlassInterop.SetSystemBackdrop(Handle, 1);
+			GlassInterop.SetBlur(Handle, on: false);
+		}
+	}
 
-    protected override void OnContentRendered(EventArgs e)
-    {
-        base.OnContentRendered(e);
-        // DWM swaps acrylic for a flat colour on inactive windows, and this one is never activated.
-        SendMessage(Handle, WM_NCACTIVATE, 1, IntPtr.Zero);
-    }
+	public abstract void ApplyTheme();
 
-    /// <summary>Dark or light glass with real Windows backdrop when transparency is enabled; opaque fallback when disabled.</summary>
-    protected void ApplyGlassTheme(int border)
-    {
-        if (Handle == IntPtr.Zero) return;
-        int dark = Theme.IsDark ? 1 : 0;
-        DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
-        DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref border, sizeof(int));
-
-        if (Theme.TransparencyEnabled)
-        {
-            int hr = GlassInterop.SetSystemBackdrop(Handle, GlassInterop.DWMSBT_TRANSIENTWINDOW);
-            if (hr != 0) GlassInterop.SetBlur(Handle, true, AcrylicFallbackTintAbgr);
-            else GlassInterop.SetBlur(Handle, false);
-        }
-        else
-        {
-            GlassInterop.SetSystemBackdrop(Handle, GlassInterop.DWMSBT_NONE);
-            GlassInterop.SetBlur(Handle, false);
-        }
-    }
-
-    public abstract void ApplyTheme();
-
-    IntPtr AcrylicWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
-    {
-        switch (msg)
-        {
-            case WM_MOUSEACTIVATE:
-                handled = true;
-                return MA_NOACTIVATE;
-            case WM_NCACTIVATE when wParam == IntPtr.Zero:
-                // Keep the frame (and so the acrylic) in its active look.
-                handled = true;
-                return DefWindowProc(hwnd, msg, 1, lParam);
-            case WM_WINDOWPOSCHANGING:
-                // Every resize is clamped to the minimum size of a captioned window (39 px high at
-                // 100%; WPF records it before any hook can lower it): the glass must be free to be
-                // thinner (menu bar) or tiny (dock plate). WPF's layout then no longer matches the
-                // window, so these windows hold nothing but a tint; content goes in a window above.
-                handled = true;
-                return IntPtr.Zero;
-            case WM_GETMINMAXINFO:
-                // The same limit when the system resizes the window.
-                var info = Marshal.PtrToStructure<MINMAXINFO>(lParam);
-                info.ptMinTrackSize = new POINT { X = 1, Y = 1 };
-                Marshal.StructureToPtr(info, lParam, false);
-                handled = true;
-                return IntPtr.Zero;
-        }
-        return IntPtr.Zero;
-    }
+	private nint AcrylicWndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
+	{
+		switch (msg)
+		{
+		case 33:
+			handled = true;
+			return 3;
+		case 134:
+			if (wParam == IntPtr.Zero)
+			{
+				handled = true;
+				return NativeMethods.DefWindowProc(hwnd, msg, 1, lParam);
+			}
+			break;
+		case 70:
+			handled = true;
+			return IntPtr.Zero;
+		case 36:
+		{
+			MINMAXINFO structure = Marshal.PtrToStructure<MINMAXINFO>(lParam);
+			structure.ptMinTrackSize = new POINT
+			{
+				X = 1,
+				Y = 1
+			};
+			Marshal.StructureToPtr(structure, lParam, fDeleteOld: false);
+			handled = true;
+			return IntPtr.Zero;
+		}
+		}
+		return IntPtr.Zero;
+	}
 }

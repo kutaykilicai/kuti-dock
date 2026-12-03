@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -7,433 +8,564 @@ using System.Threading.Tasks;
 using KutiDock.Core;
 using KutiDock.Core.Buds;
 
-namespace KutiDock.Buds
+namespace KutiDock.Buds;
+
+internal sealed class BudsSpp : IDisposable
 {
-    /// <summary>
-    /// Galaxy Buds SPP (RFCOMM) denetim kanalı: yalnızca Win32 Winsock P/Invoke (WinRT yok).
-    /// Arka plan iş parçacığında okur, Core'daki BudsFrameReader'ı besler ve durum olayları yayımlar.
-    /// Resmi uygulama kanalı tutuyorsa (OfficialAppConnected) 30 sn'de bir kibarca yeniden dener.
-    /// </summary>
-    internal sealed class BudsSpp : IDisposable
-    {
-        const int AfBth = 32;
-        const int SockStream = 1;
-        const int BthProtoRfcomm = 3;
-        const int FionBio = unchecked((int)0x8004667E);
-        const int SolSocket = 0xFFFF;
-        const int SoError = 0x1007;
-        const int WsaEwouldBlock = 10035;
-        static readonly IntPtr InvalidSocket = new(-1);
-        static readonly Guid SppServiceClassId = new("2e73a4ad-332d-41fc-90e2-16bef06523f2");
+	[StructLayout(LayoutKind.Sequential, Size = 408)]
+	private struct WSADATA
+	{
+	}
 
-        [StructLayout(LayoutKind.Sequential, Size = 408)]
-        struct WSADATA { }
+	[StructLayout(LayoutKind.Sequential, Pack = 1)]
+	private struct SOCKADDR_BTH
+	{
+		public ushort addressFamily;
 
-        [StructLayout(LayoutKind.Sequential, Pack = 1)]
-        struct SOCKADDR_BTH
-        {
-            public ushort addressFamily;
-            public ulong btAddr;
-            public Guid serviceClassId;
-            public uint port;
-        }
+		public ulong btAddr;
 
-        [StructLayout(LayoutKind.Sequential)]
-        struct FD_SET
-        {
-            public uint fd_count;
-            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 64)]
-            public IntPtr[] fd_array;
-        }
+		public Guid serviceClassId;
 
-        [StructLayout(LayoutKind.Sequential)]
-        struct TIMEVAL
-        {
-            public int tv_sec;
-            public int tv_usec;
-        }
+		public uint port;
+	}
 
-        [DllImport("ws2_32.dll")]
-        static extern int WSAStartup(ushort wVersionRequested, out WSADATA lpWSAData);
+	private struct FD_SET
+	{
+		public uint fd_count;
 
-        [DllImport("ws2_32.dll", SetLastError = true)]
-        static extern IntPtr socket(int af, int type, int protocol);
+		[MarshalAs(UnmanagedType.ByValArray, SizeConst = 64)]
+		public nint[] fd_array;
+	}
 
-        [DllImport("ws2_32.dll")]
-        static extern int closesocket(IntPtr s);
+	private struct TIMEVAL
+	{
+		public int tv_sec;
 
-        [DllImport("ws2_32.dll", SetLastError = true)]
-        static extern int connect(IntPtr s, ref SOCKADDR_BTH name, int namelen);
+		public int tv_usec;
+	}
 
-        [DllImport("ws2_32.dll", SetLastError = true)]
-        static extern int ioctlsocket(IntPtr s, int cmd, ref uint argp);
+	private const int AfBth = 32;
 
-        [DllImport("ws2_32.dll", SetLastError = true)]
-        static extern int getsockopt(IntPtr s, int level, int optname, out int optval, ref int optlen);
+	private const int SockStream = 1;
 
-        [DllImport("ws2_32.dll", SetLastError = true)]
-        static extern int select(int nfds, ref FD_SET readfds, IntPtr writefds, IntPtr exceptfds, ref TIMEVAL timeout);
+	private const int BthProtoRfcomm = 3;
 
-        [DllImport("ws2_32.dll", SetLastError = true)]
-        static extern int select(int nfds, IntPtr readfds, ref FD_SET writefds, ref FD_SET exceptfds, ref TIMEVAL timeout);
+	private const int FionBio = -2147195266;
 
-        [DllImport("ws2_32.dll", SetLastError = true)]
-        static extern int recv(IntPtr s, byte[] buf, int len, int flags);
+	private const int SolSocket = 65535;
 
-        [DllImport("ws2_32.dll", SetLastError = true)]
-        static extern int send(IntPtr s, byte[] buf, int len, int flags);
+	private const int SoError = 4103;
 
-        [DllImport("ws2_32.dll")]
-        static extern int WSAGetLastError();
+	private const int WsaEwouldBlock = 10035;
 
-        static readonly object WsaInitLock = new();
-        static bool _wsaReady;
+	private static readonly nint InvalidSocket = new IntPtr(-1);
 
-        static bool EnsureWsa()
-        {
-            lock (WsaInitLock)
-            {
-                if (_wsaReady) return true;
-                try
-                {
-                    _wsaReady = WSAStartup(0x0202, out _) == 0;
-                }
-                catch (Exception) { _wsaReady = false; }
-                return _wsaReady;
-            }
-        }
+	private static readonly Guid SppServiceClassId = new Guid("2e73a4ad-332d-41fc-90e2-16bef06523f2");
 
-        readonly object _lock = new();
-        readonly object _sendLock = new();
-        readonly AutoResetEvent _wake = new(false);
-        readonly BudsFrameReader _reader = new();
-        readonly Thread _thread;
+	private static readonly object WsaInitLock = new object();
 
-        ulong _targetAddress;
-        bool _audioConnected;
-        bool _disposed;
-        IntPtr _sock = InvalidSocket;
+	private static bool _wsaReady;
 
-        public BudsSppState State { get; private set; } = BudsSppState.Disconnected;
-        public BudsStatus Status { get; private set; } = BudsStatus.Empty;
+	private readonly object _lock = new object();
 
-        public event Action<BudsSppState, BudsStatus> Changed;
+	private readonly object _sendLock = new object();
 
-        public BudsSpp()
-        {
-            _thread = new Thread(RunLoop) { IsBackground = true, Name = "Kuti Dock buds spp" };
-            _thread.Start();
-        }
+	private readonly AutoResetEvent _wake = new AutoResetEvent(initialState: false);
 
-        public void SetTarget(ulong address, bool audioConnected)
-        {
-            bool wake = false;
-            lock (_lock)
-            {
-                if (_disposed) return;
-                if (_targetAddress == address && _audioConnected == audioConnected) return;
-                _targetAddress = address;
-                _audioConnected = audioConnected;
-                if (!audioConnected || address == 0)
-                    CloseActiveSocketLocked();
-                wake = true;
-            }
-            if (wake) _wake.Set();
-        }
+	private readonly BudsFrameReader _reader = new BudsFrameReader();
 
-        public Task<bool> SendAsync(byte[] data) => Task.Run(() => Send(data));
+	private readonly Thread _thread;
 
-        public bool Send(byte[] data)
-        {
-            if (data == null || data.Length == 0) return false;
-            lock (_sendLock)
-            {
-                IntPtr s;
-                lock (_lock) s = _disposed ? InvalidSocket : _sock;
-                if (s == InvalidSocket) return false;
-                int offset = 0;
-                while (offset < data.Length)
-                {
-                    var chunk = offset == 0 ? data : data[offset..];
-                    int sent = send(s, chunk, chunk.Length, 0);
-                    if (sent <= 0) return false;
-                    offset += sent;
-                }
-                return true;
-            }
-        }
+	private ulong _targetAddress;
 
-        void RunLoop()
-        {
-            int consecutiveFailures = 0;
-            ulong connectedAddr = 0;
+	private bool _audioConnected;
 
-            while (true)
-            {
-                ulong addr;
-                bool wantConnect;
-                lock (_lock)
-                {
-                    if (_disposed) break;
-                    addr = _targetAddress;
-                    wantConnect = addr != 0 && _audioConnected;
-                }
+	private bool _disposed;
 
-                if (!wantConnect)
-                {
-                    consecutiveFailures = 0;
-                    connectedAddr = 0;
-                    _reader.Reset();
-                    Emit(BudsSppState.Disconnected, BudsStatus.Empty);
-                    _wake.WaitOne();
-                    continue;
-                }
+	private nint _sock = InvalidSocket;
 
-                if (addr != connectedAddr)
-                {
-                    consecutiveFailures = 0;
-                    _reader.Reset();
-                    Emit(BudsSppState.Connecting, BudsStatus.Empty);
-                }
+	public BudsSppState State { get; private set; }
 
-                if (!EnsureWsa())
-                {
-                    Emit(BudsSppState.ControlUnavailable, BudsStatus.Empty);
-                    _wake.WaitOne(TimeSpan.FromSeconds(15));
-                    continue;
-                }
+	public BudsStatus Status { get; private set; } = BudsStatus.Empty;
 
-                var (sock, connectErr) = ConnectWithTimeout(addr, timeoutMs: 5000);
-                if (sock == InvalidSocket)
-                {
-                    if (!StillMatches(addr)) continue;
-                    var failState = BudsLinkPolicy.Classify(connectErr, IsOfficialAppRunning());
-                    Emit(failState, BudsStatus.Empty);
-                    var wait = BudsLinkPolicy.RetryDelay(failState, consecutiveFailures++);
-                    _wake.WaitOne(wait);
-                    continue;
-                }
+	public event Action<BudsSppState, BudsStatus> Changed;
 
-                lock (_lock)
-                {
-                    if (_disposed || !_audioConnected || _targetAddress != addr)
-                    {
-                        try { closesocket(sock); } catch (Exception) { }
-                        continue;
-                    }
-                    _sock = sock;
-                }
+	[DllImport("ws2_32.dll")]
+	private static extern int WSAStartup(ushort wVersionRequested, out WSADATA lpWSAData);
 
-                connectedAddr = addr;
-                consecutiveFailures = 0;
-                _reader.Reset();
-                var connectedAt = DateTime.UtcNow;
-                bool receivedAnyFrame = false;
-                Emit(BudsSppState.Connected, Status);
+	[DllImport("ws2_32.dll", SetLastError = true)]
+	private static extern nint socket(int af, int type, int protocol);
 
-                int closeErr = ReadLoop(sock, addr, ref receivedAnyFrame);
+	[DllImport("ws2_32.dll")]
+	private static extern int closesocket(nint s);
 
-                lock (_lock)
-                {
-                    if (_sock == sock) _sock = InvalidSocket;
-                }
-                try { closesocket(sock); } catch (Exception) { }
+	[DllImport("ws2_32.dll", SetLastError = true)]
+	private static extern int connect(nint s, ref SOCKADDR_BTH name, int namelen);
 
-                if (!StillMatches(addr)) continue;
+	[DllImport("ws2_32.dll", SetLastError = true)]
+	private static extern int ioctlsocket(nint s, int cmd, ref uint argp);
 
-                // Bağlandıktan hemen sonra karşı taraf kapattıysa (ve hiç çerçeve gelmediyse) resmi uygulama tutuyor olabilir.
-                int errForPolicy = !receivedAnyFrame && (DateTime.UtcNow - connectedAt).TotalMilliseconds < 2000 && closeErr == 0
-                    ? BudsLinkPolicy.ImmediateRemoteClose
-                    : closeErr;
-                var nextState = BudsLinkPolicy.Classify(errForPolicy, IsOfficialAppRunning());
-                Emit(nextState, BudsStatus.Empty);
-                _wake.WaitOne(BudsLinkPolicy.RetryDelay(nextState, consecutiveFailures++));
-            }
+	[DllImport("ws2_32.dll", SetLastError = true)]
+	private static extern int getsockopt(nint s, int level, int optname, out int optval, ref int optlen);
 
-            lock (_lock) CloseActiveSocketLocked();
-        }
+	[DllImport("ws2_32.dll", SetLastError = true)]
+	private static extern int select(int nfds, ref FD_SET readfds, nint writefds, nint exceptfds, ref TIMEVAL timeout);
 
-        (IntPtr Socket, int WsaError) ConnectWithTimeout(ulong addr, int timeoutMs)
-        {
-            IntPtr s = InvalidSocket;
-            try
-            {
-                s = socket(AfBth, SockStream, BthProtoRfcomm);
-                if (s == InvalidSocket) return (InvalidSocket, Marshal.GetLastPInvokeError());
+	[DllImport("ws2_32.dll", SetLastError = true)]
+	private static extern int select(int nfds, nint readfds, ref FD_SET writefds, ref FD_SET exceptfds, ref TIMEVAL timeout);
 
-                uint nonBlock = 1;
-                if (ioctlsocket(s, FionBio, ref nonBlock) != 0)
-                {
-                    int err = Marshal.GetLastPInvokeError();
-                    closesocket(s);
-                    return (InvalidSocket, err);
-                }
+	[DllImport("ws2_32.dll", SetLastError = true)]
+	private static extern int recv(nint s, byte[] buf, int len, int flags);
 
-                var sa = new SOCKADDR_BTH
-                {
-                    addressFamily = AfBth,
-                    btAddr = addr,
-                    serviceClassId = SppServiceClassId,
-                    port = 0,
-                };
+	[DllImport("ws2_32.dll", SetLastError = true)]
+	private static extern int send(nint s, byte[] buf, int len, int flags);
 
-                int rc = connect(s, ref sa, Marshal.SizeOf<SOCKADDR_BTH>());
-                if (rc != 0)
-                {
-                    int err = Marshal.GetLastPInvokeError();
-                    if (err != WsaEwouldBlock)
-                    {
-                        closesocket(s);
-                        return (InvalidSocket, err);
-                    }
+	[DllImport("ws2_32.dll")]
+	private static extern int WSAGetLastError();
 
-                    var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-                    while (true)
-                    {
-                        if (!StillMatches(addr))
-                        {
-                            closesocket(s);
-                            return (InvalidSocket, 0);
-                        }
+	private static bool EnsureWsa()
+	{
+		lock (WsaInitLock)
+		{
+			if (_wsaReady)
+			{
+				return true;
+			}
+			try
+			{
+				_wsaReady = WSAStartup(514, out var _) == 0;
+			}
+			catch (Exception)
+			{
+				_wsaReady = false;
+			}
+			return _wsaReady;
+		}
+	}
 
-                        var remainMs = (int)(deadline - DateTime.UtcNow).TotalMilliseconds;
-                        if (remainMs <= 0)
-                        {
-                            closesocket(s);
-                            return (InvalidSocket, BudsLinkPolicy.WsaEtimedOut);
-                        }
+	public BudsSpp()
+	{
+		_thread = new Thread(RunLoop)
+		{
+			IsBackground = true,
+			Name = "Kuti Dock buds spp"
+		};
+		_thread.Start();
+	}
 
-                        var writeSet = MakeSet(s);
-                        var exceptSet = MakeSet(s);
-                        var tv = new TIMEVAL { tv_sec = 0, tv_usec = Math.Min(remainMs, 200) * 1000 };
-                        int sel = select(0, IntPtr.Zero, ref writeSet, ref exceptSet, ref tv);
-                        if (sel < 0)
-                        {
-                            int selErr = Marshal.GetLastPInvokeError();
-                            closesocket(s);
-                            return (InvalidSocket, selErr);
-                        }
-                        if (sel == 0) continue;
+	public void SetTarget(ulong address, bool audioConnected)
+	{
+		bool flag = false;
+		lock (_lock)
+		{
+			if (_disposed || (_targetAddress == address && _audioConnected == audioConnected))
+			{
+				return;
+			}
+			_targetAddress = address;
+			_audioConnected = audioConnected;
+			if (!audioConnected || address == 0L)
+			{
+				CloseActiveSocketLocked();
+			}
+			flag = true;
+		}
+		if (flag)
+		{
+			_wake.Set();
+		}
+	}
 
-                        int soErr = 0;
-                        int len = sizeof(int);
-                        getsockopt(s, SolSocket, SoError, out soErr, ref len);
-                        if (exceptSet.fd_count > 0 || soErr != 0)
-                        {
-                            closesocket(s);
-                            return (InvalidSocket, soErr != 0 ? soErr : BudsLinkPolicy.WsaEconnRefused);
-                        }
-                        if (writeSet.fd_count > 0) break;
-                    }
-                }
+	public Task<bool> SendAsync(byte[] data)
+	{
+		return Task.Run(() => Send(data));
+	}
 
-                uint block = 0;
-                ioctlsocket(s, FionBio, ref block);
-                return (s, 0);
-            }
-            catch (Exception ex)
-            {
-                Log("ConnectWithTimeout: " + ex.GetType().Name);
-                if (s != InvalidSocket) { try { closesocket(s); } catch (Exception) { } }
-                return (InvalidSocket, BudsLinkPolicy.WsaEconnRefused);
-            }
-        }
+	public bool Send(byte[] data)
+	{
+		if (data == null || data.Length == 0)
+		{
+			return false;
+		}
+		bool result;
+		lock (_sendLock)
+		{
+			nint num;
+			lock (_lock)
+			{
+				num = (_disposed ? InvalidSocket : _sock);
+			}
+			if (num == InvalidSocket)
+			{
+				result = false;
+			}
+			else
+			{
+				int num2 = 0;
+				while (true)
+				{
+					if (num2 < data.Length)
+					{
+						byte[] array = ((num2 == 0) ? data : data[num2..]);
+						int num3 = send(num, array, array.Length, 0);
+						if (num3 <= 0)
+						{
+							result = false;
+							break;
+						}
+						num2 += num3;
+						continue;
+					}
+					result = true;
+					break;
+				}
+			}
+		}
+		return result;
+	}
 
-        int ReadLoop(IntPtr sock, ulong addr, ref bool receivedAnyFrame)
-        {
-            var buf = new byte[2048];
-            while (StillMatches(addr))
-            {
-                var readSet = MakeSet(sock);
-                var tv = new TIMEVAL { tv_sec = 0, tv_usec = 400_000 };
-                int sel = select(0, ref readSet, IntPtr.Zero, IntPtr.Zero, ref tv);
-                if (sel < 0) return Marshal.GetLastPInvokeError();
-                if (sel == 0) continue;
+	private void RunLoop()
+	{
+		int num = 0;
+		ulong num2 = 0uL;
+		while (true)
+		{
+			ulong targetAddress;
+			bool flag;
+			lock (_lock)
+			{
+				if (_disposed)
+				{
+					break;
+				}
+				targetAddress = _targetAddress;
+				flag = targetAddress != 0L && _audioConnected;
+				goto IL_0048;
+			}
+			IL_0048:
+			if (!flag)
+			{
+				num = 0;
+				num2 = 0uL;
+				_reader.Reset();
+				Emit(BudsSppState.Disconnected, BudsStatus.Empty);
+				_wake.WaitOne();
+				continue;
+			}
+			if (targetAddress != num2)
+			{
+				num = 0;
+				_reader.Reset();
+				Emit(BudsSppState.Connecting, BudsStatus.Empty);
+			}
+			if (!EnsureWsa())
+			{
+				Emit(BudsSppState.ControlUnavailable, BudsStatus.Empty);
+				_wake.WaitOne(TimeSpan.FromSeconds(15.0));
+				continue;
+			}
+			var (num3, wsaError) = ConnectWithTimeout(targetAddress, 5000);
+			if (num3 == InvalidSocket)
+			{
+				if (StillMatches(targetAddress))
+				{
+					BudsSppState state = BudsLinkPolicy.Classify(wsaError, IsOfficialAppRunning());
+					Emit(state, BudsStatus.Empty);
+					TimeSpan timeout = BudsLinkPolicy.RetryDelay(state, num++);
+					_wake.WaitOne(timeout);
+				}
+				continue;
+			}
+			lock (_lock)
+			{
+				if (_disposed || !_audioConnected || _targetAddress != targetAddress)
+				{
+					try
+					{
+						closesocket(num3);
+					}
+					catch (Exception)
+					{
+					}
+					continue;
+				}
+				_sock = num3;
+			}
+			num2 = targetAddress;
+			num = 0;
+			_reader.Reset();
+			DateTime utcNow = DateTime.UtcNow;
+			bool receivedAnyFrame = false;
+			Emit(BudsSppState.Connected, Status);
+			int num4 = ReadLoop(num3, targetAddress, ref receivedAnyFrame);
+			lock (_lock)
+			{
+				if (_sock == num3)
+				{
+					_sock = InvalidSocket;
+				}
+			}
+			try
+			{
+				closesocket(num3);
+			}
+			catch (Exception)
+			{
+			}
+			if (StillMatches(targetAddress))
+			{
+				BudsSppState state2 = BudsLinkPolicy.Classify((receivedAnyFrame || !((DateTime.UtcNow - utcNow).TotalMilliseconds < 2000.0) || num4 != 0) ? num4 : 0, IsOfficialAppRunning());
+				Emit(state2, BudsStatus.Empty);
+				_wake.WaitOne(BudsLinkPolicy.RetryDelay(state2, num++));
+			}
+		}
+		lock (_lock)
+		{
+			CloseActiveSocketLocked();
+		}
+	}
 
-                int n = recv(sock, buf, buf.Length, 0);
-                if (n == 0) return BudsLinkPolicy.ImmediateRemoteClose;
-                if (n < 0)
-                {
-                    int err = Marshal.GetLastPInvokeError();
-                    if (err == WsaEwouldBlock) continue;
-                    return err;
-                }
+	private (nint Socket, int WsaError) ConnectWithTimeout(ulong addr, int timeoutMs)
+	{
+		nint num = InvalidSocket;
+		try
+		{
+			num = socket(32, 1, 3);
+			if (num == InvalidSocket)
+			{
+				return (Socket: InvalidSocket, WsaError: Marshal.GetLastPInvokeError());
+			}
+			uint argp = 1u;
+			if (ioctlsocket(num, -2147195266, ref argp) != 0)
+			{
+				int lastPInvokeError = Marshal.GetLastPInvokeError();
+				closesocket(num);
+				return (Socket: InvalidSocket, WsaError: lastPInvokeError);
+			}
+			SOCKADDR_BTH name = new SOCKADDR_BTH
+			{
+				addressFamily = 32,
+				btAddr = addr,
+				serviceClassId = SppServiceClassId,
+				port = 0u
+			};
+			if (connect(num, ref name, Marshal.SizeOf<SOCKADDR_BTH>()) != 0)
+			{
+				int lastPInvokeError2 = Marshal.GetLastPInvokeError();
+				if (lastPInvokeError2 != 10035)
+				{
+					closesocket(num);
+					return (Socket: InvalidSocket, WsaError: lastPInvokeError2);
+				}
+				DateTime dateTime = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+				while (true)
+				{
+					if (!StillMatches(addr))
+					{
+						closesocket(num);
+						return (Socket: InvalidSocket, WsaError: 0);
+					}
+					int num2 = (int)(dateTime - DateTime.UtcNow).TotalMilliseconds;
+					if (num2 <= 0)
+					{
+						closesocket(num);
+						return (Socket: InvalidSocket, WsaError: 10060);
+					}
+					FD_SET writefds = MakeSet(num);
+					FD_SET exceptfds = MakeSet(num);
+					TIMEVAL timeout = new TIMEVAL
+					{
+						tv_sec = 0,
+						tv_usec = Math.Min(num2, 200) * 1000
+					};
+					int num3 = select(0, IntPtr.Zero, ref writefds, ref exceptfds, ref timeout);
+					if (num3 < 0)
+					{
+						int lastPInvokeError3 = Marshal.GetLastPInvokeError();
+						closesocket(num);
+						return (Socket: InvalidSocket, WsaError: lastPInvokeError3);
+					}
+					if (num3 != 0)
+					{
+						int optval = 0;
+						int optlen = 4;
+						getsockopt(num, 65535, 4103, out optval, ref optlen);
+						if (exceptfds.fd_count != 0 || optval != 0)
+						{
+							closesocket(num);
+							return (Socket: InvalidSocket, WsaError: (optval != 0) ? optval : 10061);
+						}
+						if (writefds.fd_count != 0)
+						{
+							break;
+						}
+					}
+				}
+			}
+			uint argp2 = 0u;
+			ioctlsocket(num, -2147195266, ref argp2);
+			return (Socket: num, WsaError: 0);
+		}
+		catch (Exception ex)
+		{
+			Log("ConnectWithTimeout: " + ex.GetType().Name);
+			if (num != InvalidSocket)
+			{
+				try
+				{
+					closesocket(num);
+				}
+				catch (Exception)
+				{
+				}
+			}
+			return (Socket: InvalidSocket, WsaError: 10061);
+		}
+	}
 
-                var frames = _reader.Push(buf.AsSpan(0, n));
-                if (frames.Count == 0) continue;
+	private int ReadLoop(nint sock, ulong addr, ref bool receivedAnyFrame)
+	{
+		byte[] array = new byte[2048];
+		while (StillMatches(addr))
+		{
+			FD_SET readfds = MakeSet(sock);
+			TIMEVAL timeout = new TIMEVAL
+			{
+				tv_sec = 0,
+				tv_usec = 400000
+			};
+			int num = select(0, ref readfds, IntPtr.Zero, IntPtr.Zero, ref timeout);
+			if (num < 0)
+			{
+				return Marshal.GetLastPInvokeError();
+			}
+			if (num == 0)
+			{
+				continue;
+			}
+			int num2 = recv(sock, array, array.Length, 0);
+			if (num2 == 0)
+			{
+				return 0;
+			}
+			if (num2 < 0)
+			{
+				int lastPInvokeError = Marshal.GetLastPInvokeError();
+				if (lastPInvokeError != 10035)
+				{
+					return lastPInvokeError;
+				}
+				continue;
+			}
+			IReadOnlyList<BudsFrame> readOnlyList = _reader.Push(array.AsSpan(0, num2));
+			if (readOnlyList.Count == 0)
+			{
+				continue;
+			}
+			BudsStatus budsStatus = Status;
+			foreach (BudsFrame item in readOnlyList)
+			{
+				receivedAnyFrame = true;
+				budsStatus = BudsStatusParser.Apply(budsStatus, item);
+			}
+			if (budsStatus != Status)
+			{
+				Emit(BudsSppState.Connected, budsStatus);
+			}
+		}
+		return 0;
+	}
 
-                var st = Status;
-                foreach (var frame in frames)
-                {
-                    receivedAnyFrame = true;
-                    st = BudsStatusParser.Apply(st, frame);
-                }
-                if (st != Status)
-                    Emit(BudsSppState.Connected, st);
-            }
-            return 0;
-        }
+	private static FD_SET MakeSet(nint s)
+	{
+		nint[] array = new nint[64];
+		array[0] = s;
+		return new FD_SET
+		{
+			fd_count = 1u,
+			fd_array = array
+		};
+	}
 
-        static FD_SET MakeSet(IntPtr s)
-        {
-            var arr = new IntPtr[64];
-            arr[0] = s;
-            return new FD_SET { fd_count = 1, fd_array = arr };
-        }
+	private bool StillMatches(ulong addr)
+	{
+		lock (_lock)
+		{
+			return !_disposed && _audioConnected && _targetAddress == addr;
+		}
+	}
 
-        bool StillMatches(ulong addr)
-        {
-            lock (_lock) return !_disposed && _audioConnected && _targetAddress == addr;
-        }
+	private void Emit(BudsSppState state, BudsStatus status)
+	{
+		if (State != state || !(Status == status))
+		{
+			State = state;
+			Status = status;
+			this.Changed?.Invoke(state, status);
+		}
+	}
 
-        void Emit(BudsSppState state, BudsStatus status)
-        {
-            if (State == state && Status == status) return;
-            State = state;
-            Status = status;
-            Changed?.Invoke(state, status);
-        }
+	private void CloseActiveSocketLocked()
+	{
+		if (_sock == InvalidSocket)
+		{
+			return;
+		}
+		nint sock = _sock;
+		_sock = InvalidSocket;
+		try
+		{
+			closesocket(sock);
+		}
+		catch (Exception)
+		{
+		}
+	}
 
-        void CloseActiveSocketLocked()
-        {
-            if (_sock == InvalidSocket) return;
-            var s = _sock;
-            _sock = InvalidSocket;
-            try { closesocket(s); } catch (Exception) { }
-        }
+	private static bool IsOfficialAppRunning()
+	{
+		try
+		{
+			Process[] processes = Process.GetProcesses();
+			foreach (Process process in processes)
+			{
+				using (process)
+				{
+					if (BudsLinkPolicy.IsOfficialAppProcessName(process.ProcessName))
+					{
+						return true;
+					}
+				}
+			}
+		}
+		catch (Exception)
+		{
+		}
+		return false;
+	}
 
-        static bool IsOfficialAppRunning()
-        {
-            try
-            {
-                foreach (var p in Process.GetProcesses())
-                {
-                    using (p)
-                    {
-                        if (BudsLinkPolicy.IsOfficialAppProcessName(p.ProcessName))
-                            return true;
-                    }
-                }
-            }
-            catch (Exception) { }
-            return false;
-        }
+	private static void Log(string msg)
+	{
+		try
+		{
+			RotatingLog.Append(Path.Combine(Services.DataDir, "hata.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} BudsSpp {msg}\n", 1048576L);
+		}
+		catch (Exception)
+		{
+		}
+	}
 
-        static void Log(string msg)
-        {
-            try { RotatingLog.Append(Path.Combine(Services.DataDir, "hata.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} BudsSpp {msg}\n"); }
-            catch (Exception) { }
-        }
-
-        public void Dispose()
-        {
-            lock (_lock)
-            {
-                if (_disposed) return;
-                _disposed = true;
-                CloseActiveSocketLocked();
-            }
-            _wake.Set();
-        }
-    }
+	public void Dispose()
+	{
+		lock (_lock)
+		{
+			if (_disposed)
+			{
+				return;
+			}
+			_disposed = true;
+			CloseActiveSocketLocked();
+		}
+		_wake.Set();
+	}
 }

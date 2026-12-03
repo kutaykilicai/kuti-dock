@@ -1,41 +1,60 @@
 using System;
 using System.Text.Json;
 
-namespace KutiDock.Core
+namespace KutiDock.Core;
+
+public static class WallpaperGuardPolicy
 {
-    /// <summary>
-    /// 1.6.17: Lively duvar kağıdı bekçisi kararları. Lively, Shell_TrayWnd'nin sahibi değişince (Kuti Dock görev
-    /// çubuğunun yerini aldığı için dock her yeniden başladığında) "Explorer çöktü" sanıp duvar kağıtlarını yeniden
-    /// kurar; 30 sn içinde ikinci kez olursa vazgeçer ve WallpaperLayout.json'u boşaltır (Kasa, 2026-11-18 14:01).
-    /// Bekçi eksikliği görünce LivelyGeriYukle.ps1 -Mod Kontrol'ü pencere açmadan çalıştırır.
-    /// </summary>
-    public static class WallpaperGuardPolicy
-    {
-        public static readonly TimeSpan AfterDisplayChange = TimeSpan.FromSeconds(5);
-        public static readonly TimeSpan AfterDockStart = TimeSpan.FromSeconds(40); // Lively'nin kendi yeniden kurulumu + 30 sn penceresi
-        public static readonly TimeSpan Periodic = TimeSpan.FromMinutes(2);
-        public static readonly TimeSpan MinGap = TimeSpan.FromMinutes(2);
+	public static readonly TimeSpan AfterDisplayChange = TimeSpan.FromSeconds(5.0);
 
-        /// <summary>WallpaperLayout.json'daki kayıt sayısı; okunamazsa null.</summary>
-        public static int? LayoutCount(string json)
-        {
-            if (json == null) return null;
-            try
-            {
-                var r = JsonDocument.Parse(json).RootElement;
-                return r.ValueKind == JsonValueKind.Array ? r.GetArrayLength() : null;
-            }
-            catch (JsonException) { return null; }
-        }
+	public static readonly TimeSpan AfterDockStart = TimeSpan.FromSeconds(40.0);
 
-        /// <summary>Duvar kağıdı eksik mi: düzen boş ya da düzendeki kayıttan az Lively oynatıcısı (mpv) çalışıyor.</summary>
-        public static bool Missing(int? layoutCount, int livelyPlayers) =>
-            layoutCount is 0 || livelyPlayers == 0 || (layoutCount is { } n && livelyPlayers < n);
+	public static readonly TimeSpan Periodic = TimeSpan.FromMinutes(2.0);
 
-        /// <summary>Geri yükleme betiği çalışsın mı. Tam ekran uygulama/oyun ön plandayken asla.</summary>
-        public static bool ShouldRestore(bool livelyRunning, int? layoutCount, int livelyPlayers, bool fullscreen, bool scriptExists,
-            DateTime? lastRunUtc, DateTime nowUtc) =>
-            livelyRunning && scriptExists && !fullscreen && Missing(layoutCount, livelyPlayers)
-            && (lastRunUtc is not { } last || nowUtc - last >= MinGap);
-    }
+	public static readonly TimeSpan MinGap = TimeSpan.FromMinutes(2.0);
+
+	public static int? LayoutCount(string json)
+	{
+		if (json == null)
+		{
+			return null;
+		}
+		try
+		{
+			JsonElement rootElement = JsonDocument.Parse(json).RootElement;
+			return (rootElement.ValueKind == JsonValueKind.Array) ? new int?(rootElement.GetArrayLength()) : ((int?)null);
+		}
+		catch (JsonException)
+		{
+			return null;
+		}
+	}
+
+	public static bool Missing(int? layoutCount, int livelyPlayers)
+	{
+		if ((layoutCount ?? 1) != 0 && livelyPlayers != 0)
+		{
+			if (layoutCount.HasValue)
+			{
+				int valueOrDefault = layoutCount.GetValueOrDefault();
+				return livelyPlayers < valueOrDefault;
+			}
+			return false;
+		}
+		return true;
+	}
+
+	public static bool ShouldRestore(bool livelyRunning, int? layoutCount, int livelyPlayers, bool fullscreen, bool scriptExists, DateTime? lastRunUtc, DateTime nowUtc)
+	{
+		if (livelyRunning && scriptExists && !fullscreen && Missing(layoutCount, livelyPlayers))
+		{
+			if (lastRunUtc.HasValue)
+			{
+				DateTime valueOrDefault = lastRunUtc.GetValueOrDefault();
+				return nowUtc - valueOrDefault >= MinGap;
+			}
+			return true;
+		}
+		return false;
+	}
 }

@@ -1,5 +1,6 @@
-// Gravitone kaynak kodu (https://github.com/lupanostefano/Gravitone), Copyright (c) 2026 Stefano Lupano, MIT Lisansı.
-// Kuti Dock için uyarlandı (ad, veri klasörü, Türkçe arayüz, Kuti widget entegrasyonu). Lisans: LICENSE-Gravitone.txt
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -7,179 +8,329 @@ using KutiDock.Mac.Core;
 
 namespace KutiDock.Mac.UI;
 
-/// <summary>The settings of the dock. Every change is applied and saved as soon as it is made.</summary>
 internal sealed class SettingsWindow : Window
 {
-    readonly DockSettings _settings;
-    readonly Action _apply;
-    readonly Brush _text, _subtle;
-    readonly FontFamily _font = new("Segoe UI Variable Text, Segoe UI");
-    bool _loading = true;
+	private readonly DockSettings _settings;
 
-    public SettingsWindow(DockSettings settings, Action apply)
-    {
-        _settings = settings;
-        _apply = apply;
-        bool dark = Theme.IsDark;
-        _text = new SolidColorBrush(dark ? Color.FromRgb(0xF5, 0xF5, 0xF7) : Color.FromRgb(0x1D, 0x1D, 0x1F));
-        _subtle = new SolidColorBrush(dark ? Color.FromRgb(0xB4, 0xB4, 0xB8) : Color.FromRgb(0x5C, 0x5C, 0x60));
+	private readonly Action _apply;
 
-        Title = Loc.T("{0} Settings", AppInfo.Name);
-        Width = 460;
-        SizeToContent = SizeToContent.Height;
-        ResizeMode = ResizeMode.NoResize;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Background = new SolidColorBrush(dark ? Color.FromRgb(0x20, 0x20, 0x22) : Color.FromRgb(0xF6, 0xF6, 0xF8));
-        FontFamily = _font;
-        Foreground = _text;
+	private readonly Brush _text;
 
-        var panel = new StackPanel { Margin = new Thickness(24, 8, 24, 20) };
-        panel.Children.Add(Heading(Loc.T("Appearance")));
-        panel.Children.Add(SliderRow(Loc.T("Icon size"), 24, 96, _settings.IconSize, v => _settings.IconSize = v));
-        panel.Children.Add(Check(Loc.T("Magnify icons under the pointer"), _settings.Magnification, v => _settings.Magnification = v));
-        panel.Children.Add(SliderRow(Loc.T("Magnified size"), 48, 160, _settings.MagnifiedSize, v => _settings.MagnifiedSize = v));
-        panel.Children.Add(Check(Loc.T("Genie effect when minimizing and restoring"), _settings.Genie, v => _settings.Genie = v));
+	private readonly Brush _subtle;
 
-        panel.Children.Add(Heading(Loc.T("Position")));
-        panel.Children.Add(EdgeRow());
-        panel.Children.Add(Check(Loc.T("Hide automatically"), _settings.AutoHide, v => _settings.AutoHide = v));
-        panel.Children.Add(DisplayRow());
-        panel.Children.Add(Check(Loc.T("Follow the pointer to the bottom edge of another display"), _settings.FollowPointer, v => _settings.FollowPointer = v));
+	private readonly FontFamily _font = new FontFamily("Segoe UI Variable Text, Segoe UI");
 
-        panel.Children.Add(Heading(Loc.T("System")));
-        panel.Children.Add(Check(Loc.T("Replace the Windows taskbar"), _settings.ReplaceTaskbar, v => _settings.ReplaceTaskbar = v));
-        panel.Children.Add(Check(Loc.T("Menu bar on top"), _settings.MenuBar, v => _settings.MenuBar = v));
-        panel.Children.Add(Check(Loc.T("Menu bar on every display"), _settings.MenuBarOnAllDisplays, v => _settings.MenuBarOnAllDisplays = v));
-        panel.Children.Add(Check(Loc.T("Start with Windows"), _settings.StartWithWindows, v => _settings.StartWithWindows = v));
-        panel.Children.Add(Check(Loc.T("Win+1 … Win+9 open the Dock's apps"), _settings.NumberShortcuts, v => _settings.NumberShortcuts = v));
-        panel.Children.Add(LanguageRow());
-        panel.Children.Add(new TextBlock
-        {
-            Text = Loc.T("Show or hide the Windows taskbar: {0}", _settings.TaskbarHotkey.Replace("+", " + ")),
-            Foreground = _subtle,
-            FontSize = 12,
-            Margin = new Thickness(0, 10, 0, 0),
-            TextWrapping = TextWrapping.Wrap,
-        });
+	private bool _loading = true;
 
-        Content = panel;
-        _loading = false;
-    }
+	public SettingsWindow(DockSettings settings, Action apply)
+	{
+		_settings = settings;
+		_apply = apply;
+		bool isDark = Theme.IsDark;
+		_text = new SolidColorBrush(isDark ? Color.FromRgb(245, 245, 247) : Color.FromRgb(29, 29, 31));
+		_subtle = new SolidColorBrush(isDark ? Color.FromRgb(180, 180, 184) : Color.FromRgb(92, 92, 96));
+		base.Title = Loc.T("{0} Settings", "Kuti Dock");
+		base.Width = 460.0;
+		base.SizeToContent = SizeToContent.Height;
+		base.ResizeMode = ResizeMode.NoResize;
+		base.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+		base.Background = new SolidColorBrush(isDark ? Color.FromRgb(32, 32, 34) : Color.FromRgb(246, 246, 248));
+		base.FontFamily = _font;
+		base.Foreground = _text;
+		StackPanel stackPanel = new StackPanel
+		{
+			Margin = new Thickness(24.0, 8.0, 24.0, 20.0)
+		};
+		stackPanel.Children.Add(Heading(Loc.T("Appearance")));
+		stackPanel.Children.Add(SliderRow(Loc.T("Icon size"), 24.0, 96.0, _settings.IconSize, delegate(double v)
+		{
+			_settings.IconSize = v;
+		}));
+		stackPanel.Children.Add(Check(Loc.T("Magnify icons under the pointer"), _settings.Magnification, delegate(bool v)
+		{
+			_settings.Magnification = v;
+		}));
+		stackPanel.Children.Add(SliderRow(Loc.T("Magnified size"), 48.0, 160.0, _settings.MagnifiedSize, delegate(double v)
+		{
+			_settings.MagnifiedSize = v;
+		}));
+		stackPanel.Children.Add(Check(Loc.T("Genie effect when minimizing and restoring"), _settings.Genie, delegate(bool v)
+		{
+			_settings.Genie = v;
+		}));
+		stackPanel.Children.Add(Heading(Loc.T("Position")));
+		stackPanel.Children.Add(EdgeRow());
+		stackPanel.Children.Add(Check(Loc.T("Hide automatically"), _settings.AutoHide, delegate(bool v)
+		{
+			_settings.AutoHide = v;
+		}));
+		stackPanel.Children.Add(DisplayRow());
+		stackPanel.Children.Add(Check(Loc.T("Follow the pointer to the bottom edge of another display"), _settings.FollowPointer, delegate(bool v)
+		{
+			_settings.FollowPointer = v;
+		}));
+		stackPanel.Children.Add(Heading(Loc.T("System")));
+		stackPanel.Children.Add(Check(Loc.T("Replace the Windows taskbar"), _settings.ReplaceTaskbar, delegate(bool v)
+		{
+			_settings.ReplaceTaskbar = v;
+		}));
+		stackPanel.Children.Add(Check(Loc.T("Menu bar on top"), _settings.MenuBar, delegate(bool v)
+		{
+			_settings.MenuBar = v;
+		}));
+		stackPanel.Children.Add(Check(Loc.T("Menu bar on every display"), _settings.MenuBarOnAllDisplays, delegate(bool v)
+		{
+			_settings.MenuBarOnAllDisplays = v;
+		}));
+		stackPanel.Children.Add(Check(Loc.T("Start with Windows"), _settings.StartWithWindows, delegate(bool v)
+		{
+			_settings.StartWithWindows = v;
+		}));
+		stackPanel.Children.Add(Check(Loc.T("Win+1 … Win+9 open the Dock's apps"), _settings.NumberShortcuts, delegate(bool v)
+		{
+			_settings.NumberShortcuts = v;
+		}));
+		stackPanel.Children.Add(LanguageRow());
+		stackPanel.Children.Add(new TextBlock
+		{
+			Text = Loc.T("Show or hide the Windows taskbar: {0}", _settings.TaskbarHotkey.Replace("+", " + ")),
+			Foreground = _subtle,
+			FontSize = 12.0,
+			Margin = new Thickness(0.0, 10.0, 0.0, 0.0),
+			TextWrapping = TextWrapping.Wrap
+		});
+		base.Content = stackPanel;
+		_loading = false;
+	}
 
-    TextBlock Heading(string text) => new()
-    {
-        Text = text,
-        FontSize = 15,
-        FontWeight = FontWeights.SemiBold,
-        Foreground = _text,
-        Margin = new Thickness(0, 14, 0, 6),
-    };
+	private TextBlock Heading(string text)
+	{
+		return new TextBlock
+		{
+			Text = text,
+			FontSize = 15.0,
+			FontWeight = FontWeights.SemiBold,
+			Foreground = _text,
+			Margin = new Thickness(0.0, 14.0, 0.0, 6.0)
+		};
+	}
 
-    CheckBox Check(string text, bool value, Action<bool> set)
-    {
-        var box = new CheckBox { Content = text, IsChecked = value, Foreground = _text, Margin = new Thickness(0, 5, 0, 5) };
-        void Changed(object? sender, RoutedEventArgs e)
-        {
-            if (_loading) return;
-            set(box.IsChecked == true);
-            _apply();
-        }
-        box.Checked += Changed;
-        box.Unchecked += Changed;
-        return box;
-    }
+	private CheckBox Check(string text, bool value, Action<bool> set)
+	{
+		CheckBox box = new CheckBox
+		{
+			Content = text,
+			IsChecked = value,
+			Foreground = _text,
+			Margin = new Thickness(0.0, 5.0, 0.0, 5.0)
+		};
+		box.Checked += Changed;
+		box.Unchecked += Changed;
+		return box;
+		void Changed(object? sender, RoutedEventArgs e)
+		{
+			if (!_loading)
+			{
+				set(box.IsChecked == true);
+				_apply();
+			}
+		}
+	}
 
-    UIElement SliderRow(string label, double min, double max, double value, Action<double> set)
-    {
-        var grid = new Grid { Margin = new Thickness(0, 5, 0, 5) };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
-        var name = new TextBlock { Text = label, Foreground = _text, VerticalAlignment = VerticalAlignment.Center };
-        var slider = new Slider { Minimum = min, Maximum = max, Value = Math.Clamp(value, min, max), SmallChange = 1, LargeChange = 8, VerticalAlignment = VerticalAlignment.Center };
-        var number = new TextBlock { Text = ((int)slider.Value).ToString(), Foreground = _subtle, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        slider.ValueChanged += (_, e) =>
-        {
-            number.Text = ((int)Math.Round(e.NewValue)).ToString();
-            if (_loading) return;
-            set(Math.Round(e.NewValue));
-            _apply();
-        };
-        Grid.SetColumn(slider, 1);
-        Grid.SetColumn(number, 2);
-        grid.Children.Add(name);
-        grid.Children.Add(slider);
-        grid.Children.Add(number);
-        return grid;
-    }
+	private UIElement SliderRow(string label, double min, double max, double value, Action<double> set)
+	{
+		Grid obj = new Grid
+		{
+			Margin = new Thickness(0.0, 5.0, 0.0, 5.0),
+			ColumnDefinitions = 
+			{
+				new ColumnDefinition
+				{
+					Width = new GridLength(190.0)
+				},
+				new ColumnDefinition
+				{
+					Width = new GridLength(1.0, GridUnitType.Star)
+				},
+				new ColumnDefinition
+				{
+					Width = new GridLength(40.0)
+				}
+			}
+		};
+		TextBlock element = new TextBlock
+		{
+			Text = label,
+			Foreground = _text,
+			VerticalAlignment = VerticalAlignment.Center
+		};
+		Slider slider = new Slider
+		{
+			Minimum = min,
+			Maximum = max,
+			Value = Math.Clamp(value, min, max),
+			SmallChange = 1.0,
+			LargeChange = 8.0,
+			VerticalAlignment = VerticalAlignment.Center
+		};
+		TextBlock number = new TextBlock
+		{
+			Text = ((int)slider.Value).ToString(),
+			Foreground = _subtle,
+			TextAlignment = TextAlignment.Right,
+			VerticalAlignment = VerticalAlignment.Center
+		};
+		slider.ValueChanged += delegate(object _, RoutedPropertyChangedEventArgs<double> e)
+		{
+			number.Text = ((int)Math.Round(e.NewValue)).ToString();
+			if (!_loading)
+			{
+				set(Math.Round(e.NewValue));
+				_apply();
+			}
+		};
+		Grid.SetColumn(slider, 1);
+		Grid.SetColumn(number, 2);
+		obj.Children.Add(element);
+		obj.Children.Add(slider);
+		obj.Children.Add(number);
+		return obj;
+	}
 
-    /// <summary>The interface language. Menus change at once, this window when it is opened again.</summary>
-    UIElement LanguageRow()
-    {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 5) };
-        row.Children.Add(new TextBlock { Text = Loc.T("Language"), Foreground = _text, Width = 190, VerticalAlignment = VerticalAlignment.Center });
-        var names = new[] { Loc.T("Same as Windows"), "English", "Türkçe" };
-        var combo = new ComboBox { Width = 210, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var name in names) combo.Items.Add(name);
-        combo.SelectedIndex = Math.Max(0, Array.IndexOf(Loc.Languages, _settings.Language ?? ""));
-        combo.SelectionChanged += (_, _) =>
-        {
-            if (_loading || combo.SelectedIndex < 0) return;
-            _settings.Language = Loc.Languages[combo.SelectedIndex];
-            _apply();
-        };
-        row.Children.Add(combo);
-        return row;
-    }
+	private UIElement LanguageRow()
+	{
+		StackPanel stackPanel = new StackPanel
+		{
+			Orientation = Orientation.Horizontal,
+			Margin = new Thickness(0.0, 8.0, 0.0, 5.0)
+		};
+		stackPanel.Children.Add(new TextBlock
+		{
+			Text = Loc.T("Language"),
+			Foreground = _text,
+			Width = 190.0,
+			VerticalAlignment = VerticalAlignment.Center
+		});
+		string[] obj = new string[3]
+		{
+			Loc.T("Same as Windows"),
+			"English",
+			"Türkçe"
+		};
+		ComboBox combo = new ComboBox
+		{
+			Width = 210.0,
+			VerticalAlignment = VerticalAlignment.Center
+		};
+		string[] array = obj;
+		foreach (string newItem in array)
+		{
+			combo.Items.Add(newItem);
+		}
+		combo.SelectedIndex = Math.Max(0, Array.IndexOf(Loc.Languages, _settings.Language ?? ""));
+		combo.SelectionChanged += delegate
+		{
+			if (!_loading && combo.SelectedIndex >= 0)
+			{
+				_settings.Language = Loc.Languages[combo.SelectedIndex];
+				_apply();
+			}
+		};
+		stackPanel.Children.Add(combo);
+		return stackPanel;
+	}
 
-    /// <summary>The monitor the dock lives on: the primary (whichever it is) or a given one.</summary>
-    UIElement DisplayRow()
-    {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 5, 0, 5) };
-        row.Children.Add(new TextBlock { Text = Loc.T("Dock display"), Foreground = _text, Width = 190, VerticalAlignment = VerticalAlignment.Center });
-        var choices = new List<(string Label, string Device)> { (Loc.T("Primary"), "") };
-        var displays = Displays.All();
-        for (int i = 0; i < displays.Count; i++) choices.Add((Displays.FriendlyName(displays[i], i), displays[i].DeviceName));
-        if (_settings.Display.Length > 0 && !choices.Any(c => string.Equals(c.Device, _settings.Display, StringComparison.OrdinalIgnoreCase)))
-            choices.Add((Loc.T("{0} (disconnected)", _settings.Display), _settings.Display));
+	private UIElement DisplayRow()
+	{
+		StackPanel stackPanel = new StackPanel
+		{
+			Orientation = Orientation.Horizontal,
+			Margin = new Thickness(0.0, 5.0, 0.0, 5.0)
+		};
+		stackPanel.Children.Add(new TextBlock
+		{
+			Text = Loc.T("Dock display"),
+			Foreground = _text,
+			Width = 190.0,
+			VerticalAlignment = VerticalAlignment.Center
+		});
+		List<(string Label, string Device)> choices = new List<(string, string)> { (Loc.T("Primary"), "") };
+		List<Display> list = Displays.All();
+		for (int i = 0; i < list.Count; i++)
+		{
+			choices.Add((Displays.FriendlyName(list[i], i), list[i].DeviceName));
+		}
+		if (_settings.Display.Length > 0 && !choices.Any<(string, string)>(((string Label, string Device) c) => string.Equals(c.Device, _settings.Display, StringComparison.OrdinalIgnoreCase)))
+		{
+			choices.Add((Loc.T("{0} (disconnected)", _settings.Display), _settings.Display));
+		}
+		ComboBox combo = new ComboBox
+		{
+			Width = 210.0,
+			VerticalAlignment = VerticalAlignment.Center
+		};
+		foreach (var item2 in choices)
+		{
+			string item = item2.Label;
+			combo.Items.Add(item);
+		}
+		combo.SelectedIndex = Math.Max(0, choices.FindIndex(((string Label, string Device) c) => string.Equals(c.Device, _settings.Display, StringComparison.OrdinalIgnoreCase)));
+		combo.SelectionChanged += delegate
+		{
+			if (!_loading && combo.SelectedIndex >= 0)
+			{
+				_settings.Display = choices[combo.SelectedIndex].Device;
+				_apply();
+			}
+		};
+		stackPanel.Children.Add(combo);
+		return stackPanel;
+	}
 
-        var combo = new ComboBox { Width = 210, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var (label, _) in choices) combo.Items.Add(label);
-        combo.SelectedIndex = Math.Max(0, choices.FindIndex(c => string.Equals(c.Device, _settings.Display, StringComparison.OrdinalIgnoreCase)));
-        combo.SelectionChanged += (_, _) =>
-        {
-            if (_loading || combo.SelectedIndex < 0) return;
-            _settings.Display = choices[combo.SelectedIndex].Device;
-            _apply();
-        };
-        row.Children.Add(combo);
-        return row;
-    }
-
-    UIElement EdgeRow()
-    {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 5, 0, 5) };
-        row.Children.Add(new TextBlock { Text = Loc.T("Position on screen"), Foreground = _text, Width = 190, VerticalAlignment = VerticalAlignment.Center });
-        var choices = new[] { (Loc.T("Bottom"), DockEdge.Bottom), (Loc.T("Left"), DockEdge.Left), (Loc.T("Right"), DockEdge.Right) };
-        foreach (var (label, edge) in choices)
-        {
-            var radio = new RadioButton
-            {
-                Content = label,
-                GroupName = "edge",
-                IsChecked = _settings.Edge == edge,
-                Foreground = _text,
-                Margin = new Thickness(0, 0, 14, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            radio.Checked += (_, _) =>
-            {
-                if (_loading) return;
-                _settings.Edge = edge;
-                _apply();
-            };
-            row.Children.Add(radio);
-        }
-        return row;
-    }
+	private UIElement EdgeRow()
+	{
+		StackPanel stackPanel = new StackPanel
+		{
+			Orientation = Orientation.Horizontal,
+			Margin = new Thickness(0.0, 5.0, 0.0, 5.0)
+		};
+		stackPanel.Children.Add(new TextBlock
+		{
+			Text = Loc.T("Position on screen"),
+			Foreground = _text,
+			Width = 190.0,
+			VerticalAlignment = VerticalAlignment.Center
+		});
+		(string, DockEdge)[] array = new(string, DockEdge)[3]
+		{
+			(Loc.T("Bottom"), DockEdge.Bottom),
+			(Loc.T("Left"), DockEdge.Left),
+			(Loc.T("Right"), DockEdge.Right)
+		};
+		for (int i = 0; i < array.Length; i++)
+		{
+			(string, DockEdge) tuple = array[i];
+			string item = tuple.Item1;
+			DockEdge edge = tuple.Item2;
+			RadioButton radioButton = new RadioButton
+			{
+				Content = item,
+				GroupName = "edge",
+				IsChecked = (_settings.Edge == edge),
+				Foreground = _text,
+				Margin = new Thickness(0.0, 0.0, 14.0, 0.0),
+				VerticalAlignment = VerticalAlignment.Center
+			};
+			radioButton.Checked += delegate
+			{
+				if (!_loading)
+				{
+					_settings.Edge = edge;
+					_apply();
+				}
+			};
+			stackPanel.Children.Add(radioButton);
+		}
+		return stackPanel;
+	}
 }

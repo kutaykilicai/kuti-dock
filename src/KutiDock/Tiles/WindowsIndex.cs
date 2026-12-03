@@ -1,112 +1,164 @@
 using System;
 using System.Collections.Generic;
+using System.Data.OleDb;
+using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
+using KutiDock.Core;
 
-namespace KutiDock.Tiles
+namespace KutiDock.Tiles;
+
+internal static class WindowsIndex
 {
-    // 1.7.0: Windows Search dizini, Başlat'ın kullandığı kaynağın aynısı. ISearchQueryHelper.GenerateSQLFromUserQuery,
-    // Gezgin ve Başlat'ın kullanıcı yazdığını SQL'e çevirme yoludur (ad/anahtar sözcük tam eşleşme, kelime başı, içerik; Rank sıralı).
-    // Arayüz tanımları belgelenmiş searchapi.h'dandır (Kasa'da doğrulandı).
+	private const string SearchManagerClsid = "7D096C5F-AC08-4F1F-BEB7-5C22C517CE39";
 
-    [ComImport, Guid("AB310581-AC80-11D1-8DF3-00C04FB6EF63"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface ISearchQueryHelper
-    {
-        [PreserveSig] int get_ConnectionString([MarshalAs(UnmanagedType.LPWStr)] out string s);
-        [PreserveSig] int put_QueryContentLocale(uint l); [PreserveSig] int get_QueryContentLocale(out uint l);
-        [PreserveSig] int put_QueryKeywordLocale(uint l); [PreserveSig] int get_QueryKeywordLocale(out uint l);
-        [PreserveSig] int put_QueryTermExpansion(int e); [PreserveSig] int get_QueryTermExpansion(out int e);
-        [PreserveSig] int put_QuerySyntax(int s); [PreserveSig] int get_QuerySyntax(out int s);
-        [PreserveSig] int put_QueryContentProperties([MarshalAs(UnmanagedType.LPWStr)] string s); [PreserveSig] int get_QueryContentProperties([MarshalAs(UnmanagedType.LPWStr)] out string s);
-        [PreserveSig] int put_QuerySelectColumns([MarshalAs(UnmanagedType.LPWStr)] string s); [PreserveSig] int get_QuerySelectColumns([MarshalAs(UnmanagedType.LPWStr)] out string s);
-        [PreserveSig] int put_QueryWhereRestrictions([MarshalAs(UnmanagedType.LPWStr)] string s); [PreserveSig] int get_QueryWhereRestrictions([MarshalAs(UnmanagedType.LPWStr)] out string s);
-        [PreserveSig] int put_QuerySorting([MarshalAs(UnmanagedType.LPWStr)] string s); [PreserveSig] int get_QuerySorting([MarshalAs(UnmanagedType.LPWStr)] out string s);
-        [PreserveSig] int GenerateSQLFromUserQuery([MarshalAs(UnmanagedType.LPWStr)] string q, [MarshalAs(UnmanagedType.LPWStr)] out string sql);
-        [PreserveSig] int WriteProperties(int itemID, uint n, IntPtr keys, IntPtr values, IntPtr stats);
-        [PreserveSig] int put_QueryMaxResults(int m); [PreserveSig] int get_QueryMaxResults(out int m);
-    }
+	public static string Sql(string userQuery, int max, out string connection)
+	{
+		return DocumentSql(userQuery, max, out connection);
+	}
 
-    [ComImport, Guid("AB310581-AC80-11D1-8DF3-00C04FB6EF50"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface ISearchCatalogManager
-    {
-        [PreserveSig] int get_Name([MarshalAs(UnmanagedType.LPWStr)] out string s);
-        [PreserveSig] int GetParameter(string n, out IntPtr v); [PreserveSig] int SetParameter(string n, IntPtr v);
-        [PreserveSig] int GetCatalogStatus(out int a, out int b); [PreserveSig] int Reset(); [PreserveSig] int Reindex();
-        [PreserveSig] int ReindexMatchingURLs(string p, uint f); [PreserveSig] int ReindexSearchRoot(string p);
-        [PreserveSig] int put_ConnectTimeout(uint t); [PreserveSig] int get_ConnectTimeout(out uint t);
-        [PreserveSig] int put_DataTimeout(uint t); [PreserveSig] int get_DataTimeout(out uint t);
-        [PreserveSig] int NumberOfItems(out int n); [PreserveSig] int NumberOfItemsToIndex(out int a, out int b, out int c);
-        [PreserveSig] int URLBeingIndexed([MarshalAs(UnmanagedType.LPWStr)] out string s); [PreserveSig] int GetURLIndexingState(string u, out uint st);
-        [PreserveSig] int GetPersistentItemsChangedSink(out IntPtr p); [PreserveSig] int RegisterViewForNotification(string v, IntPtr s, out uint c);
-        [PreserveSig] int GetItemsChangedSink(IntPtr site, ref Guid riid, out IntPtr sink, out Guid g1, out Guid g2); [PreserveSig] int UnregisterViewForNotification(uint c);
-        [PreserveSig] int SetExtensionClusion(string e, bool ex); [PreserveSig] int EnumerateExcludedExtensions(out IntPtr e);
-        [PreserveSig] int GetQueryHelper(out ISearchQueryHelper h);
-    }
+	public static string DocumentSql(string userQuery, int max, out string connection, bool filterKind = true)
+	{
+		ISearchManager searchManager = null;
+		ISearchCatalogManager c = null;
+		ISearchQueryHelper h = null;
+		try
+		{
+			searchManager = (ISearchManager)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("7D096C5F-AC08-4F1F-BEB7-5C22C517CE39")));
+			int catalog = searchManager.GetCatalog("SystemIndex", out c);
+			if (catalog != 0)
+			{
+				throw new COMException("GetCatalog", catalog);
+			}
+			catalog = c.GetQueryHelper(out h);
+			if (catalog != 0)
+			{
+				throw new COMException("GetQueryHelper", catalog);
+			}
+			h.put_QueryMaxResults(max);
+			h.put_QuerySelectColumns("System.ItemUrl, System.ItemNameDisplay, System.Kind, System.Search.Rank, System.DateModified");
+			string text = "AND System.ItemUrl LIKE 'file:%'";
+			if (filterKind)
+			{
+				text += " AND (System.Kind = 'document' OR System.Kind = 'picture' OR System.Kind = 'music' OR System.Kind = 'video' OR System.Kind = 'folder')";
+			}
+			h.put_QueryWhereRestrictions(text);
+			h.put_QuerySorting("System.Search.Rank DESC, System.DateModified DESC");
+			if (h.get_ConnectionString(out connection) != 0 || string.IsNullOrEmpty(connection))
+			{
+				connection = "Provider=Search.CollatorDSO;Extended Properties='Application=Windows';";
+			}
+			catalog = h.GenerateSQLFromUserQuery(userQuery, out var sql);
+			if (catalog != 0 || string.IsNullOrEmpty(sql))
+			{
+				throw new COMException("GenerateSQLFromUserQuery", catalog);
+			}
+			return sql;
+		}
+		finally
+		{
+			if (h != null)
+			{
+				Marshal.ReleaseComObject(h);
+			}
+			if (c != null)
+			{
+				Marshal.ReleaseComObject(c);
+			}
+			if (searchManager != null)
+			{
+				Marshal.ReleaseComObject(searchManager);
+			}
+		}
+	}
 
-    [ComImport, Guid("AB310581-AC80-11D1-8DF3-00C04FB6EF69"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface ISearchManager
-    {
-        [PreserveSig] int GetIndexerVersionStr([MarshalAs(UnmanagedType.LPWStr)] out string s);
-        [PreserveSig] int GetIndexerVersion(out uint a, out uint b);
-        [PreserveSig] int GetParameter(string n, out IntPtr v); [PreserveSig] int SetParameter(string n, IntPtr v);
-        [PreserveSig] int get_ProxyName([MarshalAs(UnmanagedType.LPWStr)] out string s); [PreserveSig] int get_BypassList([MarshalAs(UnmanagedType.LPWStr)] out string s);
-        [PreserveSig] int SetProxy(int a, int b, string c, string d);
-        [PreserveSig] int GetCatalog(string name, out ISearchCatalogManager c);
-    }
+	public static List<IndexedDocument> Documents(string userQuery, int max)
+	{
+		try
+		{
+			string connection;
+			return QueryDocuments(DocumentSql(userQuery, max, out connection), connection);
+		}
+		catch (Exception)
+		{
+			string connection2;
+			return QueryDocuments(DocumentSql(userQuery, max, out connection2, filterKind: false), connection2);
+		}
+	}
 
-    /// <summary>Windows Search dizinine Başlat'ın kullanıcı sorgusuyla soru sorar. Hata olursa (dizin kapalı) istisna atar; çağıran eskiye döner.</summary>
-    internal static class WindowsIndex
-    {
-        const string SearchManagerClsid = "7D096C5F-AC08-4F1F-BEB7-5C22C517CE39";
+	private static List<IndexedDocument> QueryDocuments(string sql, string connection)
+	{
+		List<IndexedDocument> list = new List<IndexedDocument>();
+		using OleDbConnection oleDbConnection = new OleDbConnection(connection);
+		oleDbConnection.Open();
+		using OleDbCommand oleDbCommand = new OleDbCommand(sql, oleDbConnection);
+		using OleDbDataReader oleDbDataReader = oleDbCommand.ExecuteReader();
+		while (oleDbDataReader.Read())
+		{
+			string urlOrPath = (oleDbDataReader.IsDBNull(0) ? null : (oleDbDataReader.GetValue(0) as string));
+			string text = (oleDbDataReader.IsDBNull(1) ? null : (oleDbDataReader.GetValue(1) as string));
+			string kind = ((oleDbDataReader.FieldCount > 2 && !oleDbDataReader.IsDBNull(2)) ? FormatKind(oleDbDataReader.GetValue(2)) : null);
+			int rank = 0;
+			if (oleDbDataReader.FieldCount > 3 && !oleDbDataReader.IsDBNull(3))
+			{
+				try
+				{
+					rank = Convert.ToInt32(oleDbDataReader.GetValue(3));
+				}
+				catch (Exception)
+				{
+				}
+			}
+			DateTime dateModifiedUtc = DateTime.MinValue;
+			if (oleDbDataReader.FieldCount > 4 && !oleDbDataReader.IsDBNull(4))
+			{
+				try
+				{
+					DateTime dateTime = Convert.ToDateTime(oleDbDataReader.GetValue(4));
+					dateModifiedUtc = ((dateTime.Kind == DateTimeKind.Utc) ? dateTime : dateTime.ToUniversalTime());
+				}
+				catch (Exception)
+				{
+				}
+			}
+			string text2 = StartSearch.ToFilePath(urlOrPath);
+			if (!string.IsNullOrEmpty(text2))
+			{
+				string name = (string.IsNullOrEmpty(text) ? Path.GetFileName(text2) : text);
+				list.Add(new IndexedDocument(text2, name, kind, rank, dateModifiedUtc));
+			}
+		}
+		return list;
+	}
 
-        /// <summary>Kullanıcının yazdığı için üretilen SQL (tanı çıktısı ve testler için).</summary>
-        public static string Sql(string userQuery, int max, out string connection)
-        {
-            ISearchManager manager = null; ISearchCatalogManager catalog = null; ISearchQueryHelper helper = null;
-            try
-            {
-                manager = (ISearchManager)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid(SearchManagerClsid)));
-                int hr = manager.GetCatalog("SystemIndex", out catalog);
-                if (hr != 0) throw new COMException("GetCatalog", hr);
-                hr = catalog.GetQueryHelper(out helper);
-                if (hr != 0) throw new COMException("GetQueryHelper", hr);
-                helper.put_QueryMaxResults(max);
-                // 1.6.28: yol için System.ItemUrl (gerçek dosya yolu). System.ItemPathDisplay Türkçe Windows'ta yerelleştirilmiş görünüm adıdır
-                // ("C:\Kullanıcılar\Kutay\Masaüstü\…"): öyle bir yol diskte yok, kullanıcı-klasörü süzgeci hepsini eler ve açılmazdı.
-                helper.put_QuerySelectColumns("System.ItemUrl, System.ItemNameDisplay, System.ItemType, System.Search.Rank");
-                // yalnızca dosya sistemi öğeleri (e-posta, kişi vb. değil): dock'ta açılabilen sonuçlar
-                helper.put_QueryWhereRestrictions("AND System.ItemUrl LIKE 'file:%'");
-                helper.put_QuerySorting("System.Search.Rank DESC");
-                hr = helper.get_ConnectionString(out connection);
-                if (hr != 0 || string.IsNullOrEmpty(connection)) connection = "Provider=Search.CollatorDSO;Extended Properties='Application=Windows';";
-                hr = helper.GenerateSQLFromUserQuery(userQuery, out var sql);
-                if (hr != 0 || string.IsNullOrEmpty(sql)) throw new COMException("GenerateSQLFromUserQuery", hr);
-                return sql;
-            }
-            finally
-            {
-                if (helper != null) Marshal.ReleaseComObject(helper);
-                if (catalog != null) Marshal.ReleaseComObject(catalog);
-                if (manager != null) Marshal.ReleaseComObject(manager);
-            }
-        }
+	internal static string FormatKind(object raw)
+	{
+		if ((raw == null || raw is DBNull) ? true : false)
+		{
+			return null;
+		}
+		if (raw is string result)
+		{
+			return result;
+		}
+		if (raw is Array array)
+		{
+			List<string> list = new List<string>(array.Length);
+			foreach (object item in array)
+			{
+				if (item != null)
+				{
+					list.Add(item.ToString());
+				}
+			}
+			return string.Join(";", list);
+		}
+		return raw.ToString();
+	}
 
-        /// <summary>(tam yol, ad) çiftleri, Başlat'ın sıralamasında (Rank azalan).</summary>
-        public static List<(string Path, string Name)> Files(string userQuery, int max)
-        {
-            var sql = Sql(userQuery, max, out var connection);
-            var list = new List<(string, string)>();
-            using var c = new System.Data.OleDb.OleDbConnection(connection);
-            c.Open();
-            using var cmd = new System.Data.OleDb.OleDbCommand(sql, c);
-            using var r = cmd.ExecuteReader();
-            while (r.Read())
-            {
-                var url = r.IsDBNull(0) ? null : r.GetValue(0) as string;
-                var name = r.IsDBNull(1) ? null : r.GetValue(1) as string;
-                var path = KutiDock.Core.StartSearch.ToFilePath(url);
-                if (!string.IsNullOrEmpty(path)) list.Add((path, string.IsNullOrEmpty(name) ? System.IO.Path.GetFileName(path) : name));
-            }
-            return list;
-        }
-    }
+	public static List<(string Path, string Name)> Files(string userQuery, int max)
+	{
+		return (from d in Documents(userQuery, max)
+			select (Path: d.Path, Name: d.Name)).ToList();
+	}
 }

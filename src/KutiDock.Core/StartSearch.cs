@@ -1,88 +1,132 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
 namespace KutiDock.Core;
 
-/// <summary>
-/// 1.7.0: dock aramasının Başlat (Win tuşu) aramasıyla aynı sonuçları vermesi için kurallar.
-/// Kaynaklar (Başlat'ın kendisinin kullandığı kaynaklar):
-///  • Uygulamalar: Başlat'taki uygulama listesi (shell:AppsFolder; Get-StartApps ile aynı liste).
-///  • Dosya/belge/klasör: Windows Search dizini (SystemIndex), sorgusu ISearchQueryHelper.GenerateSQLFromUserQuery ile,
-///    yani Gezgin ve Başlat'ın kendi kullanıcı sorgusu SQL'i: ad/özellik tam eşleşme 999, kelime başı 980, içerik 890/880;
-///    sıralama System.Search.Rank. Eskiden ad içinde LIKE '%…%' ve son değişiklik sırası vardı, dört klasörle sınırlıydı.
-///  • Ayarlar: <see cref="SettingsCatalog"/> (Windows'un iç ayar kataloğu herkese açık değil).
-/// Everything isteğe bağlı İKİNCİL kaynaktır: dizinde olmayan dosyalar dizin sonuçlarının ardına eklenir.
-/// </summary>
 public static class StartSearch
 {
-    static readonly string[] NoiseSegments = { "\\$recycle.bin\\", "\\windowsapps\\", "\\system volume information\\", "\\appdata\\local\\temp\\" };
+	private static readonly string[] NoiseSegments = new string[4] { "\\$recycle.bin\\", "\\windowsapps\\", "\\system volume information\\", "\\appdata\\local\\temp\\" };
 
-    /// <summary>Dizinde olsa da Başlat'ın dosya sonucu olarak göstermediği öğeler: Başlat menüsü kısayolları (zaten Uygulamalar'da), çöp, geçici.</summary>
-    public static bool ShowAsFile(string? path, IEnumerable<string> startMenuRoots)
-    {
-        if (string.IsNullOrWhiteSpace(path)) return false;
-        var p = path.Replace('/', '\\');
-        var low = p.ToLowerInvariant();
-        if (NoiseSegments.Any(low.Contains)) return false;
-        if (low.EndsWith("\\desktop.ini")) return false;
-        foreach (var root in startMenuRoots)
-        {
-            if (string.IsNullOrWhiteSpace(root)) continue;
-            var r = root.Replace('/', '\\').TrimEnd('\\') + "\\";
-            if (p.StartsWith(r, StringComparison.OrdinalIgnoreCase)) return false;
-        }
-        return true;
-    }
+	private static readonly string[] AppExtensions = new string[3] { ".lnk", ".exe", ".appref-ms" };
 
-    /// <summary>Birincil sonuçların ardına ikincil kaynağın (Everything) yeni olanları; aynı yol ikinci kez gelmez.</summary>
-    public static List<QuickHit> AppendSecondary(IReadOnlyList<QuickHit> primary, IEnumerable<QuickHit> secondary, int take)
-    {
-        var seen = new HashSet<string>(primary.Select(h => Norm(h.Target)), StringComparer.OrdinalIgnoreCase);
-        var list = primary.Take(take).ToList();
-        foreach (var h in secondary)
-        {
-            if (list.Count >= take) break;
-            if (seen.Add(Norm(h.Target))) list.Add(h);
-        }
-        return list;
-    }
+	public static bool ShowAsFile(string? path, IEnumerable<string> startMenuRoots)
+	{
+		if (string.IsNullOrWhiteSpace(path))
+		{
+			return false;
+		}
+		string text = path.Replace('/', '\\');
+		string text2 = text.ToLowerInvariant();
+		if (NoiseSegments.Any(text2.Contains))
+		{
+			return false;
+		}
+		if (text2.EndsWith("\\desktop.ini"))
+		{
+			return false;
+		}
+		foreach (string startMenuRoot in startMenuRoots)
+		{
+			if (!string.IsNullOrWhiteSpace(startMenuRoot))
+			{
+				string value = startMenuRoot.Replace('/', '\\').TrimEnd('\\') + "\\";
+				if (text.StartsWith(value, StringComparison.OrdinalIgnoreCase))
+				{
+					return false;
+				}
+			}
+		}
+		return true;
+	}
 
-    static string Norm(string? p) => (p ?? "").Replace('/', '\\').TrimEnd('\\');
+	public static List<QuickHit> AppendSecondary(IReadOnlyList<QuickHit> primary, IEnumerable<QuickHit> secondary, int take)
+	{
+		HashSet<string> hashSet = new HashSet<string>(primary.Select((QuickHit h) => Norm(h.Target)), StringComparer.OrdinalIgnoreCase);
+		List<QuickHit> list = primary.Take(take).ToList();
+		foreach (QuickHit item in secondary)
+		{
+			if (list.Count >= take)
+			{
+				break;
+			}
+			if (hashSet.Add(Norm(item.Target)))
+			{
+				list.Add(item);
+			}
+		}
+		return list;
+	}
 
-    /// <summary>Dizin yolu ("file:C:/Users/…" ya da "C:\Users\…") düz Windows yoluna.</summary>
-    public static string ToFilePath(string? urlOrPath)
-    {
-        if (string.IsNullOrEmpty(urlOrPath)) return "";
-        var s = urlOrPath;
-        if (s.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
-        {
-            s = s[5..];
-            bool unc = s.StartsWith("//") && !s.StartsWith("///") && !(s.Length > 3 && s[3] == ':'); // file://sunucu/paylaşım → \\sunucu\paylaşım
-            s = unc ? "\\\\" + s[2..] : s.TrimStart('/');
-        }
-        s = s.Replace('/', '\\');
-        // Dizin adresi bazen yüzde kodlu gelir (boşluk %20, Türkçe harfler); çözülen yol yoksa ve kodlu görünüyorsa çözülmüş hâli kullan
-        if (s.Contains('%'))
-        {
-            try { var d = Uri.UnescapeDataString(s); if (d != s) return d; } catch (Exception) { }
-        }
-        return s;
-    }
+	private static string Norm(string? p)
+	{
+		return (p ?? "").Replace('/', '\\').TrimEnd('\\');
+	}
 
-    static readonly string[] AppExtensions = { ".lnk", ".exe", ".appref-ms" };
+	public static string ToFilePath(string? urlOrPath)
+	{
+		if (string.IsNullOrEmpty(urlOrPath))
+		{
+			return "";
+		}
+		string text = urlOrPath;
+		if (text.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+		{
+			string text2 = text;
+			text = text2.Substring(5, text2.Length - 5);
+			string text3;
+			if (!text.StartsWith("//") || text.StartsWith("///") || (text.Length > 3 && text[3] == ':'))
+			{
+				text3 = text.TrimStart('/');
+			}
+			else
+			{
+				text2 = text;
+				text3 = "\\\\" + text2.Substring(2, text2.Length - 2);
+			}
+			text = text3;
+		}
+		text = text.Replace('/', '\\');
+		if (text.Contains('%'))
+		{
+			try
+			{
+				string text4 = Uri.UnescapeDataString(text);
+				if (text4 != text)
+				{
+					return text4;
+				}
+			}
+			catch (Exception)
+			{
+			}
+		}
+		return text;
+	}
 
-    /// <summary>Dizinden gelen bu dosya Başlat'ta "Uygulama" olarak çıkar mı (masaüstü/başka klasördeki kısayol ve exe).</summary>
-    public static bool IsAppFile(string? path) =>
-        !string.IsNullOrEmpty(path) && AppExtensions.Contains(System.IO.Path.GetExtension(path).ToLowerInvariant());
+	public static bool IsAppFile(string? path)
+	{
+		if (!string.IsNullOrEmpty(path))
+		{
+			return AppExtensions.Contains(Path.GetExtension(path).ToLowerInvariant());
+		}
+		return false;
+	}
 
-    /// <summary>Uygulama dosyasının görünen adı: uzantısız ("DeepSeek Ajan.lnk" → "DeepSeek Ajan").</summary>
-    public static string AppDisplayName(string? nameOrPath)
-    {
-        var n = System.IO.Path.GetFileName(nameOrPath ?? "");
-        return IsAppFile(n) ? System.IO.Path.GetFileNameWithoutExtension(n) : n;
-    }
+	public static string AppDisplayName(string? nameOrPath)
+	{
+		string fileName = Path.GetFileName(nameOrPath ?? "");
+		if (!IsAppFile(fileName))
+		{
+			return fileName;
+		}
+		return Path.GetFileNameWithoutExtension(fileName);
+	}
 
-    /// <summary>Uygulama listesindeki yinelenen adları atar (Başlat bir adı bir kez gösterir); ilk gelen kalır.</summary>
-    public static List<(string Name, string Target)> DistinctApps(IEnumerable<(string Name, string Target)> apps)
-    {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        return apps.Where(a => !string.IsNullOrWhiteSpace(a.Name) && seen.Add(a.Name.Trim())).ToList();
-    }
+	public static List<(string Name, string Target)> DistinctApps(IEnumerable<(string Name, string Target)> apps)
+	{
+		HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		return apps.Where<(string, string)>(((string Name, string Target) a) => !string.IsNullOrWhiteSpace(a.Name) && seen.Add(a.Name.Trim())).ToList();
+	}
 }

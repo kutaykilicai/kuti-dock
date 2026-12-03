@@ -7,192 +7,367 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using KutiDock.Core;
 
-namespace KutiDock
+namespace KutiDock;
+
+internal static class Optimizer
 {
-    /// <summary>
-    /// Windows optimizasyonu: RAM boşaltma (süreçlerin çalışma kümesi + yönetici ile bekleme listesi) ve geçici dosya /
-    /// DNS önbelleği temizliği. Tarayıcı önbelleği, oturumlar ve kullanıcı verisine dokunulmaz. Oyun açıkken çalışmaz;
-    /// oyun, Steam, hile önleyici ve GPU sürücüsü süreçlerine asla dokunulmaz.
-    /// </summary>
-    internal static class Optimizer
-    {
-        public const string AdminArg = "--yonetici-optimizasyon";
-        [DllImport("psapi.dll")] static extern bool EmptyWorkingSet(IntPtr h);
-        [DllImport("dnsapi.dll")] static extern bool DnsFlushResolverCache();
-        public static bool FlushDns() { try { return DnsFlushResolverCache(); } catch (Exception) { return false; } }
-        const uint PROCESS_SET_QUOTA = 0x0100;
+	public sealed record TempScan(long UserBytes, int UserFiles, long WinBytes, int WinFiles)
+	{
+		public long Total => UserBytes + WinBytes;
+	}
 
-        static string WinTemp => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Temp");
-        static string UserTemp => Path.GetTempPath();
-        /// <summary>Son 24 saatte değişen dosyalar silinmez (çalışan programların dosyaları).</summary>
-        static readonly TimeSpan MinAge = TimeSpan.FromHours(24);
+	[StructLayout(LayoutKind.Sequential, Pack = 4)]
+	private struct TOKEN_PRIVILEGES
+	{
+		public int Count;
 
-        /// <summary>Oyun açık mı (Marvel Rivals, Steam/Epic/Riot oyunları ya da D3D tam ekran).</summary>
-        public static string RunningGame()
-        {
-            foreach (var p in Process.GetProcesses())
-            {
-                try
-                {
-                    var path = OptimizeRules.IsGame(p.ProcessName, null) ? null : Native.ProcessPath((uint)p.Id);
-                    if (OptimizeRules.IsGame(p.ProcessName, path)) return p.ProcessName;
-                }
-                catch (Exception) { }
-                finally { p.Dispose(); }
-            }
-            return null;
-        }
+		public long Luid;
 
-        /// <summary>Kendi oturumundaki korunmayan süreçlerin çalışma kümesini boşaltır. Boşaltılan süreç sayısını döndürür.</summary>
-        public static int TrimWorkingSets()
-        {
-            int n = 0, me = Environment.ProcessId;
-            foreach (var p in Process.GetProcesses())
-            {
-                try
-                {
-                    if (p.Id == me || p.Id <= 4) continue;
-                    var path = Native.ProcessPath((uint)p.Id);
-                    if (OptimizeRules.IsProtected(p.ProcessName, path)) continue;
-                    var h = Native.OpenProcess(PROCESS_SET_QUOTA | Native.PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)p.Id);
-                    if (h == IntPtr.Zero) continue;
-                    try { if (EmptyWorkingSet(h)) n++; } finally { Native.CloseHandle(h); }
-                }
-                catch (Exception) { }
-                finally { p.Dispose(); }
-            }
-            return n;
-        }
+		public int Attributes;
+	}
 
-        /// <summary>Bekleme listesi (standby) temizliği yönetici ister: kendi exe'miz gizli "runas" ile çalışır, pencere açılmaz.</summary>
-        public static Task<bool> PurgeStandbyAsync() => RunElevated("standby");
+	public const string AdminArg = "--yonetici-optimizasyon";
 
-        public sealed record TempScan(long UserBytes, int UserFiles, long WinBytes, int WinFiles)
-        {
-            public long Total => UserBytes + WinBytes;
-        }
+	private const uint PROCESS_SET_QUOTA = 256u;
 
-        /// <summary>Silinecekleri ölçer (silmez). Windows\Temp yönetici ister; ölçülemezse 0.</summary>
-        public static async Task<TempScan> ScanAsync()
-        {
-            var (ub, uf) = await Task.Run(() => Measure(UserTemp));
-            long wb = 0; int wf = 0;
-            var tmp = Path.Combine(Path.GetTempPath(), "kutaydock-wintemp.txt");
-            try
-            {
-                File.Delete(tmp);
-                if (await RunElevated("scan", tmp) && File.Exists(tmp))
-                {
-                    var parts = File.ReadAllText(tmp).Split(';');
-                    long.TryParse(parts[0], out wb); if (parts.Length > 1) int.TryParse(parts[1], out wf);
-                }
-            }
-            catch (Exception) { }
-            finally { try { File.Delete(tmp); } catch (Exception) { } }
-            return new TempScan(ub, uf, wb, wf);
-        }
+	private static readonly TimeSpan MinAge = TimeSpan.FromHours(24.0);
 
-        /// <summary>Onaydan sonra: geçici dosyalar (24 saatten eski), Windows\Temp (yönetici) ve DNS önbelleği.</summary>
-        public static async Task<long> CleanAsync(bool windowsTemp)
-        {
-            long freed = await Task.Run(() => Delete(UserTemp));
-            if (windowsTemp) await RunElevated("clean");
-            try { DnsFlushResolverCache(); } catch (Exception) { }
-            return freed;
-        }
+	private static string WinTemp => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Temp");
 
-        static (long bytes, int files) Measure(string dir)
-        {
-            long b = 0; int n = 0;
-            foreach (var f in Files(dir)) { b += f.Length; n++; }
-            return (b, n);
-        }
+	private static string UserTemp => Path.GetTempPath();
 
-        static long Delete(string dir)
-        {
-            long freed = 0;
-            foreach (var f in Files(dir))
-            {
-                try { long len = f.Length; f.Delete(); freed += len; } catch (Exception) { } // kullanımdaki dosya: atla
-            }
-            foreach (var d in SafeDirs(dir).OrderByDescending(x => x.Length))
-                try { if (!Directory.EnumerateFileSystemEntries(d).Any()) Directory.Delete(d); } catch (Exception) { }
-            return freed;
-        }
+	[DllImport("psapi.dll")]
+	private static extern bool EmptyWorkingSet(nint h);
 
-        static IEnumerable<FileInfo> Files(string dir)
-        {
-            var cutoff = DateTime.Now - MinAge;
-            var opts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.System };
-            IEnumerable<FileInfo> all;
-            try { all = new DirectoryInfo(dir).EnumerateFiles("*", opts); } catch (Exception) { yield break; }
-            foreach (var f in all)
-            {
-                bool old;
-                try { old = f.LastWriteTime < cutoff && f.LastAccessTime < cutoff; } catch (Exception) { continue; }
-                if (old) yield return f;
-            }
-        }
+	[DllImport("dnsapi.dll")]
+	private static extern bool DnsFlushResolverCache();
 
-        static IEnumerable<string> SafeDirs(string dir)
-        {
-            try { return Directory.EnumerateDirectories(dir, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint }).ToList(); }
-            catch (Exception) { return Array.Empty<string>(); }
-        }
+	public static bool FlushDns()
+	{
+		try
+		{
+			return DnsFlushResolverCache();
+		}
+		catch (Exception)
+		{
+			return false;
+		}
+	}
 
-        static Task<bool> RunElevated(params string[] args) => Task.Run(() =>
-        {
-            try
-            {
-                var psi = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
-                psi.Arguments = AdminArg + " " + string.Join(" ", args.Select(a => "\"" + a + "\""));
-                using var p = Process.Start(psi);
-                if (p == null || !p.WaitForExit(120_000)) return false;
-                return p.ExitCode == 0;
-            }
-            catch (Exception) { return false; } // UAC reddedildi ya da yetki yok
-        });
+	public static string RunningGame()
+	{
+		Process[] processes = Process.GetProcesses();
+		foreach (Process process in processes)
+		{
+			try
+			{
+				string path = (OptimizeRules.IsGame(process.ProcessName, null) ? null : Native.ProcessPath((uint)process.Id));
+				if (OptimizeRules.IsGame(process.ProcessName, path))
+				{
+					return process.ProcessName;
+				}
+			}
+			catch (Exception)
+			{
+			}
+			finally
+			{
+				process.Dispose();
+			}
+		}
+		return null;
+	}
 
-        // ---- Yönetici kipi (yalnızca dock'un kendisi başlatır; pencere açmaz) ----
-        [DllImport("ntdll.dll")] static extern int NtSetSystemInformation(int cls, ref int info, int len);
-        [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, uint access, out IntPtr token);
-        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool LookupPrivilegeValue(string sys, string name, out long luid);
-        [DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr t, bool disableAll, ref TOKEN_PRIVILEGES np, int len, IntPtr prev, IntPtr retLen);
-        [StructLayout(LayoutKind.Sequential, Pack = 4)] struct TOKEN_PRIVILEGES { public int Count; public long Luid; public int Attributes; }
+	public static int TrimWorkingSets()
+	{
+		int num = 0;
+		int processId = Environment.ProcessId;
+		Process[] processes = Process.GetProcesses();
+		foreach (Process process in processes)
+		{
+			try
+			{
+				if (process.Id == processId || process.Id <= 4)
+				{
+					continue;
+				}
+				string path = Native.ProcessPath((uint)process.Id);
+				if (OptimizeRules.IsProtected(process.ProcessName, path))
+				{
+					continue;
+				}
+				nint num2 = Native.OpenProcess(4352u, inherit: false, (uint)process.Id);
+				if (num2 == IntPtr.Zero)
+				{
+					continue;
+				}
+				try
+				{
+					if (EmptyWorkingSet(num2))
+					{
+						num++;
+					}
+				}
+				finally
+				{
+					Native.CloseHandle(num2);
+				}
+			}
+			catch (Exception)
+			{
+			}
+			finally
+			{
+				process.Dispose();
+			}
+		}
+		return num;
+	}
 
-        public static int RunAdmin(string[] args)
-        {
-            try
-            {
-                switch (args.Length > 1 ? args[1] : "")
-                {
-                    case "standby":
-                        Enable("SeProfileSingleProcessPrivilege");
-                        int cmd = 4; // MemoryPurgeStandbyList
-                        return NtSetSystemInformation(80 /*SystemMemoryListInformation*/, ref cmd, 4) == 0 ? 0 : 2;
-                    case "scan":
-                        var (b, n) = Measure(WinTemp);
-                        File.WriteAllText(args[2], $"{b};{n}");
-                        return 0;
-                    case "clean":
-                        Delete(WinTemp);
-                        return 0;
-                }
-            }
-            catch (Exception) { }
-            return 1;
-        }
+	public static Task<bool> PurgeStandbyAsync()
+	{
+		return RunElevated("standby");
+	}
 
-        static void Enable(string privilege)
-        {
-            if (!OpenProcessToken(Process.GetCurrentProcess().Handle, 0x20 | 0x8, out var t)) return; // ADJUST_PRIVILEGES | QUERY
-            try
-            {
-                if (!LookupPrivilegeValue(null, privilege, out long luid)) return;
-                var tp = new TOKEN_PRIVILEGES { Count = 1, Luid = luid, Attributes = 2 /*SE_PRIVILEGE_ENABLED*/ };
-                AdjustTokenPrivileges(t, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
-            }
-            finally { Native.CloseHandle(t); }
-        }
-    }
+	public static async Task<TempScan> ScanAsync()
+	{
+		(long, int) tuple = await Task.Run(() => Measure(UserTemp));
+		long ub = tuple.Item1;
+		int uf = tuple.Item2;
+		long wb = 0L;
+		int wf = 0;
+		string tmp = Path.Combine(Path.GetTempPath(), "kutaydock-wintemp.txt");
+		try
+		{
+			File.Delete(tmp);
+			if (await RunElevated("scan", tmp) && File.Exists(tmp))
+			{
+				string[] array = File.ReadAllText(tmp).Split(';');
+				long.TryParse(array[0], out wb);
+				if (array.Length > 1)
+				{
+					int.TryParse(array[1], out wf);
+				}
+			}
+		}
+		catch (Exception)
+		{
+		}
+		finally
+		{
+			try
+			{
+				File.Delete(tmp);
+			}
+			catch (Exception)
+			{
+			}
+		}
+		return new TempScan(ub, uf, wb, wf);
+	}
+
+	public static async Task<long> CleanAsync(bool windowsTemp)
+	{
+		long freed = await Task.Run(() => Delete(UserTemp));
+		if (windowsTemp)
+		{
+			await RunElevated("clean");
+		}
+		try
+		{
+			DnsFlushResolverCache();
+		}
+		catch (Exception)
+		{
+		}
+		return freed;
+	}
+
+	private static (long bytes, int files) Measure(string dir)
+	{
+		long num = 0L;
+		int num2 = 0;
+		foreach (FileInfo item in Files(dir))
+		{
+			num += item.Length;
+			num2++;
+		}
+		return (bytes: num, files: num2);
+	}
+
+	private static long Delete(string dir)
+	{
+		long num = 0L;
+		foreach (FileInfo item in Files(dir))
+		{
+			try
+			{
+				long length = item.Length;
+				item.Delete();
+				num += length;
+			}
+			catch (Exception)
+			{
+			}
+		}
+		foreach (string item2 in from x in SafeDirs(dir)
+			orderby x.Length descending
+			select x)
+		{
+			try
+			{
+				if (!Directory.EnumerateFileSystemEntries(item2).Any())
+				{
+					Directory.Delete(item2);
+				}
+			}
+			catch (Exception)
+			{
+			}
+		}
+		return num;
+	}
+
+	private static IEnumerable<FileInfo> Files(string dir)
+	{
+		DateTime cutoff = DateTime.Now - MinAge;
+		EnumerationOptions enumerationOptions = new EnumerationOptions
+		{
+			RecurseSubdirectories = true,
+			IgnoreInaccessible = true,
+			AttributesToSkip = (FileAttributes.System | FileAttributes.ReparsePoint)
+		};
+		IEnumerable<FileInfo> enumerable;
+		try
+		{
+			enumerable = new DirectoryInfo(dir).EnumerateFiles("*", enumerationOptions);
+		}
+		catch (Exception)
+		{
+			yield break;
+		}
+		foreach (FileInfo item in enumerable)
+		{
+			bool flag;
+			try
+			{
+				flag = item.LastWriteTime < cutoff && item.LastAccessTime < cutoff;
+			}
+			catch (Exception)
+			{
+				continue;
+			}
+			if (flag)
+			{
+				yield return item;
+			}
+		}
+	}
+
+	private static IEnumerable<string> SafeDirs(string dir)
+	{
+		try
+		{
+			return Directory.EnumerateDirectories(dir, "*", new EnumerationOptions
+			{
+				RecurseSubdirectories = true,
+				IgnoreInaccessible = true,
+				AttributesToSkip = FileAttributes.ReparsePoint
+			}).ToList();
+		}
+		catch (Exception)
+		{
+			return Array.Empty<string>();
+		}
+	}
+
+	private static Task<bool> RunElevated(params string[] args)
+	{
+		return Task.Run(delegate
+		{
+			try
+			{
+				using Process process = Process.Start(new ProcessStartInfo(Environment.ProcessPath)
+				{
+					UseShellExecute = true,
+					Verb = "runas",
+					WindowStyle = ProcessWindowStyle.Hidden,
+					Arguments = "--yonetici-optimizasyon " + string.Join(" ", args.Select((string a) => "\"" + a + "\""))
+				});
+				if (process == null || !process.WaitForExit(120000))
+				{
+					return false;
+				}
+				return process.ExitCode == 0;
+			}
+			catch (Exception)
+			{
+				return false;
+			}
+		});
+	}
+
+	[DllImport("ntdll.dll")]
+	private static extern int NtSetSystemInformation(int cls, ref int info, int len);
+
+	[DllImport("advapi32.dll", SetLastError = true)]
+	private static extern bool OpenProcessToken(nint p, uint access, out nint token);
+
+	[DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+	private static extern bool LookupPrivilegeValue(string sys, string name, out long luid);
+
+	[DllImport("advapi32.dll", SetLastError = true)]
+	private static extern bool AdjustTokenPrivileges(nint t, bool disableAll, ref TOKEN_PRIVILEGES np, int len, nint prev, nint retLen);
+
+	public static int RunAdmin(string[] args)
+	{
+		try
+		{
+			switch ((args.Length > 1) ? args[1] : "")
+			{
+			case "standby":
+			{
+				Enable("SeProfileSingleProcessPrivilege");
+				int info = 4;
+				return (NtSetSystemInformation(80, ref info, 4) != 0) ? 2 : 0;
+			}
+			case "scan":
+				var (value, value2) = Measure(WinTemp);
+				File.WriteAllText(args[2], $"{value};{value2}");
+				return 0;
+			case "clean":
+				Delete(WinTemp);
+				return 0;
+			}
+		}
+		catch (Exception)
+		{
+		}
+		return 1;
+	}
+
+	private static void Enable(string privilege)
+	{
+		if (!OpenProcessToken(Process.GetCurrentProcess().Handle, 40u, out var token))
+		{
+			return;
+		}
+		try
+		{
+			if (LookupPrivilegeValue(null, privilege, out var luid))
+			{
+				TOKEN_PRIVILEGES np = new TOKEN_PRIVILEGES
+				{
+					Count = 1,
+					Luid = luid,
+					Attributes = 2
+				};
+				AdjustTokenPrivileges(token, disableAll: false, ref np, 0, IntPtr.Zero, IntPtr.Zero);
+			}
+		}
+		finally
+		{
+			Native.CloseHandle(token);
+		}
+	}
 }

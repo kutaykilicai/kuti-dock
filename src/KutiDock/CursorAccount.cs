@@ -9,168 +9,321 @@ using System.Threading;
 using System.Threading.Tasks;
 using KutiDock.Core;
 
-namespace KutiDock
+namespace KutiDock;
+
+internal sealed class CursorAccount
 {
-    /// <summary>
-    /// Kuti Dock'un KENDİ Cursor girişi. Belirteç yalnızca bu akıştan alınır (Cursor / Grok Bot uygulamalarının
-    /// belirteçlerine, çerezlerine ya da yerel veritabanına dokunulmaz), DPAPI (CurrentUser) ile şifreli saklanır
-    /// ve hiçbir yere yazılmaz. hata.log'a yalnızca adım, HTTP kodu, hata türü ve yanıttaki ALAN ADLARI yazılır
-    /// (URL, belirteç, çerez ya da değer asla). Uç noktalar Cursor'un BELGELENMEMİŞ dahili API'leridir.
-    /// </summary>
-    internal sealed class CursorAccount
-    {
-        static readonly string TokenFile = Path.Combine(Services.DataDir, "cursor-oturum.bin");
-        static readonly byte[] Entropy = Encoding.UTF8.GetBytes("KutayDock.CursorOturum.v1"); // eski adla kalır: taşınan oturum dosyası çözülebilsin
-        static readonly HttpClient Http = new(new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(20) };
+	private static readonly string TokenFile = Path.Combine(Services.DataDir, "cursor-oturum.bin");
 
-        string _token;
-        CancellationTokenSource _login;
-        int _busy;
-        DateTimeOffset _sandTried = DateTimeOffset.MinValue;
+	private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("KutayDock.CursorOturum.v1");
 
-        public bool SignedIn => _token != null;
-        public bool LoggingIn => _login != null;
-        /// <summary>Son istek 401/403 döndü: Ayarlar'dan yeniden giriş gerekir.</summary>
-        public bool NeedsRelogin { get; private set; }
-        public SandUsage Sand { get; private set; }
-        public DateTimeOffset? SandAt { get; private set; }
-        public UsageSummary Summary { get; private set; }
-        public DateTimeOffset? SummaryAt { get; private set; }
-        public event Action Changed;
+	private static readonly HttpClient Http = new HttpClient(new HttpClientHandler
+	{
+		UseCookies = false,
+		AllowAutoRedirect = false
+	})
+	{
+		Timeout = TimeSpan.FromSeconds(20.0)
+	};
 
-        public CursorAccount()
-        {
-            try
-            {
-                if (File.Exists(TokenFile))
-                    _token = Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(TokenFile), Entropy, DataProtectionScope.CurrentUser));
-            }
-            catch (Exception) { _token = null; }
-        }
+	private string _token;
 
-        /// <summary>Yalnızca Ayarlar'daki "Cursor ile giriş yap" düğmesinden çağrılır: tarayıcıda Cursor giriş sayfasını açar ve onayı bekler.</summary>
-        public async Task<string> LoginAsync()
-        {
-            if (_login != null) return "Giriş zaten bekliyor; tarayıcıda onayla.";
-            var cts = _login = new CancellationTokenSource(TimeSpan.FromMinutes(15));
-            Changed?.Invoke();
-            try
-            {
-                var verifier = CursorApi.NewVerifier();
-                var uuid = Guid.NewGuid();
-                Process.Start(new ProcessStartInfo(CursorApi.LoginUrl(CursorApi.Challenge(verifier), uuid)) { UseShellExecute = true });
-                int errors = 0;
-                while (!cts.IsCancellationRequested)
-                {
-                    await Task.Delay(2000, cts.Token);
-                    string json;
-                    try
-                    {
-                        using var res = await Http.GetAsync(CursorApi.PollUrl(uuid, verifier), cts.Token);
-                        if (res.StatusCode == HttpStatusCode.NotFound) { errors = 0; continue; } // henüz onaylanmadı
-                        if (res.StatusCode == HttpStatusCode.Forbidden) { Trace("giriş: poll 403 (Cursor girişi reddetti)"); return "Cursor girişi reddetti (hesap/ekip politikası)."; }
-                        if (!res.IsSuccessStatusCode) { Trace($"giriş: poll HTTP {(int)res.StatusCode}"); if (++errors >= 3) return $"Giriş başarısız (HTTP {(int)res.StatusCode}). Tekrar dene."; continue; }
-                        json = await res.Content.ReadAsStringAsync(cts.Token);
-                    }
-                    catch (Exception e) when (!cts.IsCancellationRequested && e is HttpRequestException or TaskCanceledException)
-                    {
-                        // Tek bir ağ hatası/zaman aşımı girişi bitirmesin; art arda 3 hatada dur.
-                        Trace($"giriş: poll ağ hatası {e.GetType().Name}");
-                        if (++errors >= 3) return "Giriş başarısız (ağ hatası). Tekrar dene.";
-                        continue;
-                    }
-                    var token = CursorApi.ParsePoll(json);
-                    if (token == null) { Trace($"giriş: poll 200 ama belirteç yok; alanlar: {CursorApi.Shape(json)}"); continue; }
-                    Save(token);
-                    Trace("giriş: belirteç alındı ve DPAPI ile kaydedildi");
-                    _ = RefreshSand(force: true);
-                    return "Giriş tamam.";
-                }
-                return "Giriş zaman aşımına uğradı (15 dk). Tekrar dene.";
-            }
-            catch (OperationCanceledException) { return "Giriş iptal edildi ya da zaman aşımına uğradı."; }
-            catch (Exception e) { Trace($"giriş: hata {e.GetType().Name}"); return "Giriş başarısız. Tekrar dene."; }
-            finally { _login = null; Changed?.Invoke(); }
-        }
+	private CancellationTokenSource _login;
 
-        public void CancelLogin() => _login?.Cancel();
+	private int _busy;
 
-        public void Logout()
-        {
-            CancelLogin();
-            _token = null; Sand = null; SandAt = null; Summary = null; SummaryAt = null; NeedsRelogin = false;
-            _sandTried = DateTimeOffset.MinValue;
-            try { if (File.Exists(TokenFile)) File.Delete(TokenFile); } catch (Exception) { }
-            Changed?.Invoke();
-        }
+	private DateTimeOffset _sandTried = DateTimeOffset.MinValue;
 
-        void Save(string token)
-        {
-            _token = token; NeedsRelogin = false; _sandTried = DateTimeOffset.MinValue; SummaryAt = null;
-            Directory.CreateDirectory(Services.DataDir);
-            File.WriteAllBytes(TokenFile, ProtectedData.Protect(Encoding.UTF8.GetBytes(token), Entropy, DataProtectionScope.CurrentUser));
-            Changed?.Invoke();
-        }
+	public bool SignedIn => _token != null;
 
-        /// <summary>Grok Bot kullanımı; en sık 5 dakikada bir.</summary>
-        public async Task RefreshSand(bool force = false)
-        {
-            if (!SignedIn || NeedsRelogin) return;
-            if (!force && DateTimeOffset.Now - _sandTried < TimeSpan.FromMinutes(5)) return;
-            _sandTried = DateTimeOffset.Now; // hata olsa da 5 dk bekle
-            var json = await Request(CursorApi.SandUrl, post: true);
-            if (json != null && CursorApi.ParseSand(json) is { } s) { Sand = s; SandAt = DateTimeOffset.Now; Trace($"sand: enabled={s.Enabled} yüzde={(s.Percent.HasValue ? "var" : "yok")} sıfırlanma={(s.ResetsAt.HasValue ? "var" : "yok")}"); }
-            Changed?.Invoke();
-        }
+	public bool LoggingIn => _login != null;
 
-        /// <summary>Cursor kullanım özeti; panel açılınca, en sık dakikada bir.</summary>
-        public async Task RefreshSummary()
-        {
-            if (!SignedIn || NeedsRelogin) return;
-            if (SummaryAt is { } t && DateTimeOffset.Now - t < TimeSpan.FromMinutes(1)) return;
-            SummaryAt = DateTimeOffset.Now;
-            var json = await Request(CursorApi.SummaryUrl, post: false);
-            if (json != null && CursorApi.ParseSummary(json) is { } s) Summary = s;
-            Changed?.Invoke();
-        }
+	public bool NeedsRelogin { get; private set; }
 
-        /// <summary>hata.log'a teşhis satırı. Asla URL, belirteç, çerez ya da yanıt değeri verilmez.</summary>
-        static void Trace(string line)
-        {
-            try { KutiDock.Core.RotatingLog.Append(Path.Combine(Services.DataDir, "hata.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} Cursor {line}\n"); }
-            catch (Exception) { }
-        }
+	public SandUsage Sand { get; private set; }
 
-        /// <summary>İstek; her hata sessizce null döner (ayrıntı hiçbir yere yazılmaz).</summary>
-        async Task<string> Request(string url, bool post)
-        {
-            if (Interlocked.Exchange(ref _busy, 1) == 1) return null;
-            try
-            {
-                var cookie = _token == null ? null : CursorApi.SessionCookie(_token);
-                if (cookie == null) { NeedsRelogin = true; return null; }
-                foreach (var method in post ? new[] { HttpMethod.Post, HttpMethod.Get } : new[] { HttpMethod.Get })
-                {
-                    using var req = new HttpRequestMessage(method, url);
-                    req.Headers.TryAddWithoutValidation("Cookie", cookie);
-                    req.Headers.TryAddWithoutValidation("Origin", CursorApi.Origin);
-                    req.Headers.TryAddWithoutValidation("Referer", CursorApi.Origin + "/dashboard");
-                    if (method == HttpMethod.Post) req.Content = new StringContent("{}", Encoding.UTF8, "application/json");
-                    using var res = await Http.SendAsync(req);
-                    var name = url == CursorApi.SandUrl ? "sand" : "summary";
-                    int code = (int)res.StatusCode;
-                    // Oturum geçersizse cursor.com 401/403 yerine giriş sayfasına (3xx) yönlendirir.
-                    if (res.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden || code is >= 300 and < 400)
-                    { Trace($"{name}: {method} HTTP {code} → yeniden giriş gerekli"); NeedsRelogin = true; return null; }
-                    if (res.StatusCode == HttpStatusCode.MethodNotAllowed) continue; // POST kabul edilmezse GET dene
-                    var body = res.IsSuccessStatusCode ? await res.Content.ReadAsStringAsync() : null;
-                    Trace($"{name}: {method} HTTP {code}" + (body != null ? $"; alanlar: {CursorApi.Shape(body)}" : ""));
-                    return body;
-                }
-                return null;
-            }
-            catch (Exception e) { Trace($"istek hatası {e.GetType().Name}"); return null; }
-            finally { Interlocked.Exchange(ref _busy, 0); }
-        }
-    }
+	public DateTimeOffset? SandAt { get; private set; }
+
+	public UsageSummary Summary { get; private set; }
+
+	public DateTimeOffset? SummaryAt { get; private set; }
+
+	public event Action Changed;
+
+	public CursorAccount()
+	{
+		try
+		{
+			if (File.Exists(TokenFile))
+			{
+				_token = Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(TokenFile), Entropy, DataProtectionScope.CurrentUser));
+			}
+		}
+		catch (Exception)
+		{
+			_token = null;
+		}
+	}
+
+	public async Task<string> LoginAsync()
+	{
+		if (_login != null)
+		{
+			return "Giriş zaten bekliyor; tarayıcıda onayla.";
+		}
+		CancellationTokenSource cts = (_login = new CancellationTokenSource(TimeSpan.FromMinutes(15.0)));
+		this.Changed?.Invoke();
+		try
+		{
+			string verifier = CursorApi.NewVerifier();
+			Guid uuid = Guid.NewGuid();
+			Process.Start(new ProcessStartInfo(CursorApi.LoginUrl(CursorApi.Challenge(verifier), uuid))
+			{
+				UseShellExecute = true
+			});
+			int errors = 0;
+			bool flag = default(bool);
+			while (!cts.IsCancellationRequested)
+			{
+				await Task.Delay(2000, cts.Token);
+				string json;
+				try
+				{
+					using (HttpResponseMessage res = await Http.GetAsync(CursorApi.PollUrl(uuid, verifier), cts.Token))
+					{
+						if (res.StatusCode == HttpStatusCode.NotFound)
+						{
+							errors = 0;
+							continue;
+						}
+						if (res.StatusCode == HttpStatusCode.Forbidden)
+						{
+							Trace("giriş: poll 403 (Cursor girişi reddetti)");
+							return "Cursor girişi reddetti (hesap/ekip politikası).";
+						}
+						if (!res.IsSuccessStatusCode)
+						{
+							Trace($"giriş: poll HTTP {res.StatusCode}");
+							int num = errors + 1;
+							errors = num;
+							if (num >= 3)
+							{
+								return $"Giriş başarısız (HTTP {res.StatusCode}). Tekrar dene.";
+							}
+							continue;
+						}
+						json = await res.Content.ReadAsStringAsync(cts.Token);
+					}
+					goto IL_03c3;
+				}
+				catch (Exception ex) when (((Func<bool>)delegate
+				{
+					// Could not convert BlockContainer to single expression
+					flag = !cts.IsCancellationRequested;
+					if (flag)
+					{
+						flag = ((ex is HttpRequestException || ex is TaskCanceledException) ? true : false);
+					}
+					return flag;
+				}).Invoke())
+				{
+					Trace("giriş: poll ağ hatası " + ex.GetType().Name);
+					int num = errors + 1;
+					errors = num;
+					if (num >= 3)
+					{
+						return "Giriş başarısız (ağ hatası). Tekrar dene.";
+					}
+				}
+				continue;
+				IL_03c3:
+				string text = CursorApi.ParsePoll(json);
+				if (text == null)
+				{
+					Trace("giriş: poll 200 ama belirteç yok; alanlar: " + CursorApi.Shape(json));
+					continue;
+				}
+				Save(text);
+				Trace("giriş: belirteç alındı ve DPAPI ile kaydedildi");
+				RefreshSand(force: true);
+				return "Giriş tamam.";
+			}
+			return "Giriş zaman aşımına uğradı (15 dk). Tekrar dene.";
+		}
+		catch (OperationCanceledException)
+		{
+			return "Giriş iptal edildi ya da zaman aşımına uğradı.";
+		}
+		catch (Exception ex3)
+		{
+			Trace("giriş: hata " + ex3.GetType().Name);
+			return "Giriş başarısız. Tekrar dene.";
+		}
+		finally
+		{
+			_login = null;
+			this.Changed?.Invoke();
+		}
+	}
+
+	public void CancelLogin()
+	{
+		_login?.Cancel();
+	}
+
+	public void Logout()
+	{
+		CancelLogin();
+		_token = null;
+		Sand = null;
+		SandAt = null;
+		Summary = null;
+		SummaryAt = null;
+		NeedsRelogin = false;
+		_sandTried = DateTimeOffset.MinValue;
+		try
+		{
+			if (File.Exists(TokenFile))
+			{
+				File.Delete(TokenFile);
+			}
+		}
+		catch (Exception)
+		{
+		}
+		this.Changed?.Invoke();
+	}
+
+	private void Save(string token)
+	{
+		_token = token;
+		NeedsRelogin = false;
+		_sandTried = DateTimeOffset.MinValue;
+		SummaryAt = null;
+		Directory.CreateDirectory(Services.DataDir);
+		File.WriteAllBytes(TokenFile, ProtectedData.Protect(Encoding.UTF8.GetBytes(token), Entropy, DataProtectionScope.CurrentUser));
+		this.Changed?.Invoke();
+	}
+
+	public async Task RefreshSand(bool force = false)
+	{
+		if (!SignedIn || NeedsRelogin || (!force && DateTimeOffset.Now - _sandTried < TimeSpan.FromMinutes(5.0)))
+		{
+			return;
+		}
+		_sandTried = DateTimeOffset.Now;
+		string text = await Request("https://cursor.com/api/dashboard/get-sand-usage-status", post: true);
+		if (text != null)
+		{
+			SandUsage sandUsage = CursorApi.ParseSand(text);
+			if ((object)sandUsage != null)
+			{
+				Sand = sandUsage;
+				SandAt = DateTimeOffset.Now;
+				Trace($"sand: enabled={sandUsage.Enabled} yüzde={(sandUsage.Percent.HasValue ? "var" : "yok")} sıfırlanma={(sandUsage.ResetsAt.HasValue ? "var" : "yok")}");
+			}
+		}
+		this.Changed?.Invoke();
+	}
+
+	public async Task RefreshSummary()
+	{
+		if (!SignedIn || NeedsRelogin)
+		{
+			return;
+		}
+		DateTimeOffset? summaryAt = SummaryAt;
+		if (summaryAt.HasValue)
+		{
+			DateTimeOffset valueOrDefault = summaryAt.GetValueOrDefault();
+			if (DateTimeOffset.Now - valueOrDefault < TimeSpan.FromMinutes(1.0))
+			{
+				return;
+			}
+		}
+		SummaryAt = DateTimeOffset.Now;
+		string text = await Request("https://cursor.com/api/usage-summary", post: false);
+		if (text != null)
+		{
+			UsageSummary usageSummary = CursorApi.ParseSummary(text);
+			if ((object)usageSummary != null)
+			{
+				Summary = usageSummary;
+			}
+		}
+		this.Changed?.Invoke();
+	}
+
+	private static void Trace(string line)
+	{
+		try
+		{
+			RotatingLog.Append(Path.Combine(Services.DataDir, "hata.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} Cursor {line}\n", 1048576L);
+		}
+		catch (Exception)
+		{
+		}
+	}
+
+	private async Task<string> Request(string url, bool post)
+	{
+		if (Interlocked.Exchange(ref _busy, 1) == 1)
+		{
+			return null;
+		}
+		try
+		{
+			string cookie = ((_token == null) ? null : CursorApi.SessionCookie(_token));
+			if (cookie == null)
+			{
+				NeedsRelogin = true;
+				return null;
+			}
+			HttpMethod[] array = ((!post) ? new HttpMethod[1] { HttpMethod.Get } : new HttpMethod[2]
+			{
+				HttpMethod.Post,
+				HttpMethod.Get
+			});
+			foreach (HttpMethod method in array)
+			{
+				using HttpRequestMessage req = new HttpRequestMessage(method, url);
+				req.Headers.TryAddWithoutValidation("Cookie", cookie);
+				req.Headers.TryAddWithoutValidation("Origin", "https://cursor.com");
+				req.Headers.TryAddWithoutValidation("Referer", "https://cursor.com/dashboard");
+				if (method == HttpMethod.Post)
+				{
+					req.Content = new StringContent("{}", Encoding.UTF8, "application/json");
+				}
+				using HttpResponseMessage res = await Http.SendAsync(req);
+				string name = ((url == "https://cursor.com/api/dashboard/get-sand-usage-status") ? "sand" : "summary");
+				int code = (int)res.StatusCode;
+				HttpStatusCode statusCode = res.StatusCode;
+				bool flag = ((statusCode == HttpStatusCode.Unauthorized || statusCode == HttpStatusCode.Forbidden) ? true : false);
+				if (flag || (code >= 300 && code < 400))
+				{
+					Trace($"{name}: {method} HTTP {code} → yeniden giriş gerekli");
+					NeedsRelogin = true;
+					return null;
+				}
+				if (res.StatusCode == HttpStatusCode.MethodNotAllowed)
+				{
+					continue;
+				}
+				string text = ((!res.IsSuccessStatusCode) ? null : (await res.Content.ReadAsStringAsync()));
+				string text2 = text;
+				Trace($"{name}: {method} HTTP {code}" + ((text2 != null) ? ("; alanlar: " + CursorApi.Shape(text2)) : ""));
+				return text2;
+			}
+			return null;
+		}
+		catch (Exception ex)
+		{
+			Trace("istek hatası " + ex.GetType().Name);
+			return null;
+		}
+		finally
+		{
+			Interlocked.Exchange(ref _busy, 0);
+		}
+	}
 }

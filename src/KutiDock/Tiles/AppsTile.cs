@@ -3,910 +3,1781 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
-using Ellipse = System.Windows.Shapes.Ellipse;
+using System.Windows.Shapes;
+using System.Windows.Threading;
 using KutiDock.Core;
+using KutiDock.Mac.Core;
+using KutiDock.Mac.Interop;
+using KutiDock.Mac.UI;
 
-namespace KutiDock.Tiles
+namespace KutiDock.Tiles;
+
+internal sealed class AppsTile : Tile
 {
-    /// <summary>
-    /// Windows görev çubuğuna sabitlenmiş uygulamalar + açık pencereler. Aynı exe tek simgede toplanır.
-    /// Tıkla: kapalıysa aç, arkadaysa öne getir, zaten öndeyse küçült. Sağ tık: pencere listesi.
-    /// </summary>
-    internal sealed class AppsTile : Tile
-    {
-        public override string Id => "apps";
-        readonly StackPanel _panel = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        readonly Func<IntPtr> _self;
-        string _signature = "";
+	private sealed class Slot
+	{
+		public FrameworkElement Outer;
 
-        // macOS büyütmesi ve açılış sıçraması (Gravitone'dan uyarlandı, MIT; bkz. Core/Motion.cs)
-        sealed class Slot { public FrameworkElement Outer; public ScaleTransform Scale; public TranslateTransform Lift; public Image Img; public string Key; public double Cur = 1, Vel;
-            public TranslateTransform Shift, Spread; public ScaleTransform Poof; } // 1.6.24: sürükleme aralığı ve kaldırma "puf"u; 1.7.2: tüm yuvayı kaydıran komşu yayılması
-        ZoomLayer _zoom;   // büyüyen simgeler dock'un üstünde buraya çizilir (kesilmez, şerit zıplamaz)
-        readonly List<Slot> _slots = new();
-        readonly Dictionary<string, Bouncer> _bounce = new();
-        readonly Stopwatch _clock = Stopwatch.StartNew();
-        double _last; bool _looping;
+		public ScaleTransform Scale;
 
-        sealed class AppItem
-        {
-            public string Key, Name, Launch, IconPath; public bool Pinned;
-            public string TvTool; public bool? Tv;   // 1.6.12: TV Aç-Kapat kısayolu (TvEkranGecis.exe) ve TV'nin durumu
-            public List<IntPtr> Windows = new();
-        }
+		public TranslateTransform Lift;
 
-        public AppsTile(Services s, Theme t, Func<IntPtr> self) : base(s, t, card: false)
-        {
-            _self = self; Height = 48 * K;
-            // 1.6.24: sürükle-bırak ile sabitleme; bırakma yeri göstergesi simgelerin üstünde ayrı katmanda
-            Child = new Grid { Children = { _panel, _overlay } };
-            _panel.Background = Brushes.Transparent; // simgeler arasındaki boşluğa da bırakılabilsin
-            AllowDrop = true;
-            DragEnter += OnDragOver; DragOver += OnDragOver; DragLeave += OnDragLeave; Drop += OnDrop;
-            if (DockLayout.Vertical(s.Settings.Edge))
-            {
-                _panel.Orientation = Orientation.Vertical; _panel.HorizontalAlignment = HorizontalAlignment.Center;
-                Height = double.NaN; Width = 50 * K;
-            }
-            // 1.7.2: komşu yayılmasının uç yuvaları plaka kenarında kesilmesin diye baştan yer ayrılır (plaka her karede zıplamaz)
-            double r = SpreadReserve();
-            _panel.Margin = DockLayout.Vertical(s.Settings.Edge) ? new Thickness(0, r, 0, r) : new Thickness(r, 0, r, 0);
-            // 1.6.4: pencerenin kendi küçültme düğmesinde de Genie (simgeye doğru)
-            MinimizeGenie.Target = TargetFor;
-            MinimizeGenie.Enabled = () => S.Settings.Animations;
-            MinimizeGenie.Start();
-            // 1.6.7: ilk açılış Genie'si sistem genelinde (dock dışından açılanlar da): pencere hangi simgeye bağlanır, açık mı, simge nerede
-            LaunchGenie.ResolveKey = ResolveKey;
-            LaunchGenie.HasOpenWindows = (key, except) => _slots.Any(sl => sl.Outer.Tag is AppItem it && AppGrouping.SameKey(it.Key, key)
-                && it.Windows.Any(h => h != except && Native.IsWindowVisible(h)));
-            LaunchGenie.IconFor = key => () => IconForKey(key);
-            LaunchGenie.Enabled = () => S.Settings.Animations;
-            LaunchGenie.Peek = () => Window.GetWindow(this) is DockWindow dw && dw.PeekForLaunch(); // 1.6.10
-            LaunchGenie.Start();
-            MouseMove += (_, _) => Loop(true);
-            MouseLeave += (_, _) => Loop(true);
-            _guard.Tick += (_, _) => { try { Guard(); } catch (Exception) { } };
-            Loaded += (_, _) => _guard.Start();
-            Unloaded += (_, _) => { _guard.Stop(); try { ResetZoom(); } catch (Exception) { } };
-        }
+		public Image Img;
 
-        void Loop(bool on)
-        {
-            if (on == _looping) return;
-            _looping = on;
-            if (on) { _last = _clock.Elapsed.TotalSeconds; CompositionTarget.Rendering += Frame; }
-            else CompositionTarget.Rendering -= Frame;
-        }
+		public string Key;
 
-        /// <summary>Her karede: imlece uzaklığa göre kosinüs büyütmesi (yumuşak yaklaşma) ve sıçrama yüksekliği.</summary>
-        void Frame(object sender, EventArgs e)
-        {
-            try { FrameCore(); _lastFrameAt = _clock.Elapsed.TotalSeconds; }
-            catch (Exception ex)
-            {
-                // 1.6.28: kare hesabı patlarsa asıl simgeler gizli (Opacity 0) kalıp "kaybolmasın": her şey sıfırlanır, bir sonraki kare yeniden dener
-                try { ResetZoom(); } catch (Exception) { }
-                DiagLog("büyütme karesi hata verdi, simgeler geri yüklendi: " + ex.GetType().Name + " " + ex.Message);
-            }
-        }
+		public double Cur = 1.0;
 
-        double _lastFrameAt; int _healCount;
-        readonly System.Windows.Threading.DispatcherTimer _guard = new() { Interval = TimeSpan.FromMilliseconds(1000) };
+		public double Vel;
 
-        static void DiagLog(string msg)
-        {
-            try { RotatingLog.Append(Path.Combine(Services.DataDir, "hata.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} Dock simgeleri: {msg}\n"); } catch (Exception) { }
-        }
+		public TranslateTransform Shift;
 
-        /// <summary>
-        /// 1.6.28: savunmacı toparlanma. Büyütme sırasında asıl simgeler gizlenir (Opacity 0) ve ayrı bir pencere çizer; o pencere
-        /// görünmez/altta kalır ya da kare döngüsü durursa simgeler dock'ta kaybolmuş görünürdü. Her saniye: gizli simge var ve
-        /// (döngü durmuş ya da katman görünür+üstte değil) ise hepsi geri getirilir.
-        /// </summary>
-        void Guard()
-        {
-            bool hidden = false;
-            foreach (var sl in _slots) if (sl.Img.Opacity < 1) { hidden = true; break; }
-            if (!hidden) return;
-            bool loopDead = !_looping || _clock.Elapsed.TotalSeconds - _lastFrameAt > 0.75;
-            bool layerBad = _zoom == null || !_zoom.IsVisible || !_zoom.EnsureAbove(_self());
-            if (!loopDead && !layerBad) return;
-            ResetZoom();
-            if (_healCount++ < 20) DiagLog($"gizli kalmış simgeler geri getirildi (döngü durmuş={loopDead}, katman görünmez/altta={layerBad})");
-        }
+		public TranslateTransform Spread;
 
-        double SpreadReserve() => S.Settings.Magnification
-            ? DockSpread.Reserve(Magnify.ClassicIcon * K, Magnify.ClassicMax * K, 54 * K, DockSpread.Classic)
-            : 0;
+		public ScaleTransform Poof;
+	}
 
-        void FrameCore()
-        {
-            double now = _clock.Elapsed.TotalSeconds, dt = Math.Clamp(now - _last, 0, 0.1); _last = now;
-            bool vertical = DockLayout.Vertical(S.Settings.Edge);
-            var edge = S.Settings.Edge;
-            double icon = Magnify.ClassicIcon * K, max = Magnify.ClassicMax * K;
-            // 1.6.27: katman (ayrı pencere) yalnızca dock tam görünürken; saklanırken/gizliyken büyütme anında sıfırlanır
-            bool layerOk = Window.GetWindow(this) is DockWindow dw ? dw.SteadyShown : IsVisible;
-            bool over = ZoomLayerPolicy.Magnify(IsMouseOver, S.Settings.Magnification, Dragging, layerOk); // 1.6.24: sürüklerken büyütme yok
-            var m = Mouse.GetPosition(_panel);
-            bool busy = over;
-            var (ox, oy) = DockLayout.ZoomOrigin(edge);
-            var draw = new List<ZoomLayer.Item>();
-            var drawSlots = new List<Slot>(); // 1.6.28: draw[i] ↔ drawSlots[i] (yüklenmemiş simgeler atlandığı için _slots ile aynı sırada değildi)
-            var sizes = new List<double>();
-            foreach (var sl in _slots)
-            {
-                if (!sl.Outer.IsLoaded) continue;
-                var slotRect = System.Windows.Controls.Primitives.LayoutInformation.GetLayoutSlot(sl.Outer);
-                double slotSize = vertical
-                    ? (slotRect.IsEmpty ? sl.Outer.ActualHeight : slotRect.Height)
-                    : (slotRect.IsEmpty ? sl.Outer.ActualWidth : slotRect.Width);
-                double target = 1;
-                if (!layerOk) { sl.Cur = 1; sl.Vel = 0; }
-                if (over && !slotRect.IsEmpty)
-                {
-                    // 1.7.2: yayılma dönüşümü (Spread) uzaklık hesabına geri beslenmesin diye yerleşim yuvasının merkezi kullanılır
-                    double cx = slotRect.Left + slotRect.Width / 2, cy = slotRect.Top + slotRect.Height / 2;
-                    target = Magnify.Scale(vertical ? m.Y - cy : m.X - cx, icon, max, 1);
-                    if (double.IsNaN(target) || double.IsInfinity(target)) target = 1;
-                }
-                // 1.6.5: yay (Apple): imleç hızla gezinse de hız korunur, büyütme kopmadan yeni hedefe akar
-                (sl.Cur, sl.Vel) = Spring.Step(sl.Cur, sl.Vel, target, dt, target > sl.Cur ? AppleMotion.MagnifyGrow : AppleMotion.MagnifyShrink);
-                if (double.IsNaN(sl.Cur) || double.IsInfinity(sl.Cur) || double.IsNaN(sl.Vel) || double.IsInfinity(sl.Vel)) { sl.Cur = 1; sl.Vel = 0; } // 1.6.28: NaN ölçek simgeyi görünmez yapar
-                if (sl.Cur < 1) { sl.Cur = 1; sl.Vel = Math.Max(0, sl.Vel); }
-                if (Spring.Settled(sl.Cur, sl.Vel, target)) { sl.Cur = target; sl.Vel = 0; }
-                if (sl.Cur != 1) busy = true;
-                double lift = 0;
-                if (_bounce.TryGetValue(sl.Key, out var b) && b.IsActive) { lift = b.Offset(now) * 18 * K; busy = true; }
-                double lx = edge == DockEdge.Sol ? lift : edge == DockEdge.Sag ? -lift : 0;
-                double ly = edge == DockEdge.Alt ? -lift : edge == DockEdge.Ust ? lift : 0;
-                draw.Add(new ZoomLayer.Item(sl.Img, sl.Img.Source, sl.Cur, lx, ly, ox, oy));
-                drawSlots.Add(sl);
-                sizes.Add(slotSize);
-            }
-            // 1.7.2: macOS komşu yayılması — ofsetler tüm yuvaya (kart + vurgu + nokta + tıklama alanı) uygulanır;
-            // ZoomLayer PointToScreen ile bu dönüşümü kendiliğinden izlediği için LiftX/LiftY yalnızca sıçramada kalır.
-            var scales = draw.Select(d => d.Scale).ToArray();
-            var offs = (!layerOk || Dragging) ? new double[drawSlots.Count] : DockSpread.Offsets(scales, sizes, DockSpread.Classic);
-            bool anySpread = false;
-            for (int i = 0; i < drawSlots.Count && i < offs.Length; i++)
-            {
-                double off = offs[i];
-                drawSlots[i].Spread.X = vertical ? 0 : off;
-                drawSlots[i].Spread.Y = vertical ? off : 0;
-                if (Math.Abs(off) > 0.05) { anySpread = true; busy = true; }
-            }
-            foreach (var sl in _slots) if (!drawSlots.Contains(sl)) sl.Spread.X = sl.Spread.Y = 0;
-            double pad = 46 * K + SpreadReserve();
-            // Büyüyen, zıplayan ya da yayılan simge varken hepsi katmanda çizilir; katman kullanılamazsa eski yol (dock içinde dönüşüm).
-            bool lifted = anySpread || draw.Exists(d => d.Scale > 1.0005 || d.LiftX != 0 || d.LiftY != 0);
-            bool drawn = lifted && layerOk && (_zoom ??= new ZoomLayer()).Draw(this, draw, pad, _self());
-            if (ZoomLayerPolicy.KeepLayer(lifted, layerOk, drawn))
-            {
-                // 1.6.28: asıl simge YALNIZCA katmanda gerçekten çizildiyse gizlenir; çizilmeyen (yüklenmemiş, görünmez) simge dock'ta kalır
-                foreach (var sl in _slots)
-                {
-                    bool inLayer = _zoom.Drawn.Contains(sl.Img);
-                    sl.Img.Opacity = inLayer ? 0 : 1; sl.Scale.ScaleX = sl.Scale.ScaleY = 1; sl.Lift.X = sl.Lift.Y = 0;
-                }
-            }
-            else
-            {
-                _zoom?.Clear(); // 1.6.27: çizilmeyen karede eski büyümüş resim ekranda kalmaz (dock gizlenince takılı kalıyordu)
-                for (int i = 0; i < drawSlots.Count; i++)
-                {
-                    var sl = drawSlots[i]; sl.Img.Opacity = 1;
-                    sl.Scale.ScaleX = sl.Scale.ScaleY = lifted ? sl.Cur : 1;
-                    sl.Lift.X = lifted ? draw[i].LiftX : 0; sl.Lift.Y = lifted ? draw[i].LiftY : 0;
-                }
-                foreach (var sl in _slots) if (!drawSlots.Contains(sl)) sl.Img.Opacity = 1;
-            }
-            if (!busy) { _zoom?.Clear(); foreach (var sl in _slots) { sl.Img.Opacity = 1; sl.Spread.X = sl.Spread.Y = 0; } Loop(false); }
-        }
+	private sealed class AppItem
+	{
+		public string Key;
 
-        /// <summary>
-        /// 1.6.27: dock saklanmaya başlarken/gizlenirken çağrılır: büyütme ve katman hemen sıfırlanır, simgeler dock'un içinde
-        /// normal boyutta kalır (dock ile birlikte kayar/solar). Süren açılış sıçraması dock içinde devam eder.
-        /// </summary>
-        public void ResetZoom()
-        {
-            _zoom?.Clear();
-            foreach (var sl in _slots)
-            {
-                sl.Cur = 1; sl.Vel = 0; sl.Img.Opacity = 1;
-                sl.Scale.ScaleX = sl.Scale.ScaleY = 1; sl.Lift.X = sl.Lift.Y = 0;
-                sl.Spread.X = sl.Spread.Y = 0;
-            }
-            if (!_bounce.Values.Any(b => b.IsActive)) Loop(false);
-        }
+		public string Name;
 
-        static string PinnedDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+		public string Launch;
 
-        List<AppItem> _pinnedCache; DateTime _pinnedAt;
+		public string IconPath;
 
-        List<AppItem> Pinned()
-        {
-            if (_pinnedCache != null && (DateTime.Now - _pinnedAt).TotalSeconds < 30) return _pinnedCache;
-            var list = new List<AppItem>();
-            try
-            {
-                foreach (var lnk in Pins.Ordered()) // 1.6.24: .url da; sıra yine oluşturulma zamanı
-                    {
-                        var (key, target) = LinkInfo(lnk);
-                        list.Add(new AppItem
-                        {
-                            Key = key, Name = Path.GetFileNameWithoutExtension(lnk),
-                            Launch = lnk, IconPath = lnk, Pinned = true,
-                            TvTool = TvStatus.IsTvTool(target) ? target : null,
-                        });
-                    }
-            }
-            catch (Exception) { }
-            _pinnedAt = DateTime.Now;
-            return _pinnedCache = list;
-        }
+		public bool Pinned;
 
-        /// <summary>Kısayolun dock anahtarı ve hedef exe'si (Gezgin kısayolunda hedef yok sayılır).</summary>
-        static (string Key, string Target) LinkInfo(string lnk)
-        {
-            var target = ShellIcons.LinkTarget(lnk);
-            if (target != null && Path.GetFileName(target).Equals("explorer.exe", StringComparison.OrdinalIgnoreCase)) target = null;
-            var (args, linkAumid) = ShellIcons.LinkIdentity(lnk);
-            var appsAumid = target == null ? ShellIcons.LinkAppsFolderAumid(lnk) : null; // 1.6.24: Mağaza uygulaması kısayolu
-            return (AppGrouping.PinnedKey(lnk, target, args, linkAumid, appsAumid), target);
-        }
+		public string TvTool;
 
-        public override void Refresh()
-        {
-            if (Dragging) return; // 1.6.24: sürükleme bitene kadar simgeler yeniden kurulmaz
-            var items = Pinned().Select(p => new AppItem { Key = p.Key, Name = p.Name, Launch = p.Launch, IconPath = p.IconPath, Pinned = true, TvTool = p.TvTool }).ToList();
-            // 1.6.12: TV Aç-Kapat simgesi TV'nin açık/kapalı durumunu gösterir (CCD; ekran değişince hemen tazelenir)
-            foreach (var p in items) if (p.TvTool != null) p.Tv = TvDisplay.State(p.TvTool);
-            var byKey = items.ToDictionary(i => i.Key, i => i);
-            foreach (var h in Native.TaskbarWindows(_self()))
-            {
-                Native.GetWindowThreadProcessId(h, out uint pid);
-                var path = Native.ProcessPath(pid);
-                if (path == null) continue;
-                // Paketli uygulamalar (Ayarlar, Not Defteri vb.): simge ve başlatma AppUserModelID ile.
-                // Eskiden ApplicationFrameHost pencereleri simgesiz kalıp baş harf ("A") gösteriliyordu.
-                bool frame = Path.GetFileName(path).Equals("ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase);
-                bool packaged = frame || path.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase);
-                // 1.6.6: her pencerenin AppUserModelID'sine bakılır: Chrome'dan kurulan uygulamalar (WhatsApp vb.) kendi simgesine bağlanır
-                string aumid = Native.AppUserModelId(h);
-                string key = AppGrouping.WindowKey(path, aumid, packaged), name, launch, icon;
-                key = ResolveKey(key, Native.WindowTitle(h), Native.ClassName(h).StartsWith("Chrome_WidgetWin", StringComparison.Ordinal)); // 1.6.7
-                if (key.StartsWith("crx:")) { launch = icon = @"shell:AppsFolder\" + aumid; name = Native.WindowTitle(h); }
-                else if (key.StartsWith("aumid:")) { launch = icon = @"shell:AppsFolder\" + aumid; name = frame ? Native.WindowTitle(h) : Services.AppName(path); }
-                else if (frame) continue; // kimliği çözülemeyen boş UWP çerçevesi (askıdaki uygulama) gösterilmez
-                else { launch = icon = path; name = Services.AppName(path); }
-                if (!byKey.TryGetValue(key, out var it))
-                {
-                    it = new AppItem { Key = key, Name = name, Launch = launch, IconPath = icon };
-                    byKey[key] = it; items.Add(it);
-                }
-                it.Windows.Add(h);
-            }
-            // Açılan uygulama penceresini gösterince sıçrama biter
-            foreach (var it in items)
-                if (it.Windows.Count > 0 && _bounce.TryGetValue(it.Key, out var b) && b.IsActive) b.Stop(_clock.Elapsed.TotalSeconds);
-            // Görünüm yalnızca liste değişince yeniden kurulur.
-            var fg = Native.GetForegroundWindow();
-            var sig = string.Join("|", items.Select(i => i.Key + ":" + i.Windows.Count + (i.Windows.Contains(fg) ? "*" : "")
-                + (i.TvTool != null ? "#tv" + (i.Tv?.ToString() ?? "?") : "")));
-            if (sig == _signature) { UpdateHandles(items); return; }
-            _signature = sig;
-            _panel.Children.Clear(); _slots.Clear(); _zoom?.Clear();
-            foreach (var it in items) _panel.Children.Add(MakeButton(it, it.Windows.Contains(fg)));
-            if (_bounce.Values.Any(b => b.IsActive)) Loop(true);
-        }
+		public bool? Tv;
 
-        void UpdateHandles(List<AppItem> items)
-        {
-            int i = 0;
-            foreach (FrameworkElement el in _panel.Children) { if (i < items.Count) el.Tag = items[i]; i++; }
-        }
+		public List<nint> Windows = new List<nint>();
+	}
 
-        FrameworkElement MakeButton(AppItem item, bool active)
-        {
-            double size = 42 * K;
-            var source = ShellIcons.Get(item.IconPath) ?? ShellIcons.Generic;
-            if (item.TvTool != null && item.Tv == false) source = Dimmed(source); // kapalı TV: soluk, gri simge
-            var img = new Image { Width = 28 * K, Height = 28 * K, Source = source, SnapsToDevicePixels = true };
-            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-            UIElement icon = img;
-            var scale = new ScaleTransform(1, 1); var lift = new TranslateTransform();
-            FrameworkElement outer = null;
-            var edge = S.Settings.Edge;
-            var (ox, oy) = DockLayout.ZoomOrigin(edge); // büyüme ekranın içine doğru
-            var iconHost = new Border { Child = icon, RenderTransform = new TransformGroup { Children = { scale, lift } }, RenderTransformOrigin = new Point(ox, oy) };
-            var dot = new Border
-            {
-                Width = (active ? 10 : 4) * K, Height = 4 * K, CornerRadius = new CornerRadius(2 * K), Background = Theme.Accent,
-                VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 1 * K),
-                Visibility = item.Windows.Count > 0 ? Visibility.Visible : Visibility.Hidden,
-            };
-            if (DockLayout.Vertical(edge))
-            {
-                // Dikey dock: çalışma noktası dock'un dış kenarında, dikey çizgi
-                dot.Width = 4 * K; dot.Height = (active ? 10 : 4) * K; dot.VerticalAlignment = VerticalAlignment.Center;
-                dot.HorizontalAlignment = edge == DockEdge.Sol ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-                dot.Margin = edge == DockEdge.Sol ? new Thickness(1 * K, 0, 0, 0) : new Thickness(0, 0, 1 * K, 0);
-            }
-            bool card = item.Windows.Count == 0; // sitedeki gibi: çalışmayan sabitlenmiş uygulama kendi kartında
-            if (card) size = 39 * K;
-            var grid = new Grid { Width = size, Height = (card ? 39 : 46) * K };
-            grid.Children.Add(iconHost); grid.Children.Add(dot);
-            if (item.TvTool != null) AddTvBadge(grid, item.Tv);
-            var btn = new Border
-            {
-                Width = size, Height = (card ? 39 : 46) * K, CornerRadius = new CornerRadius((card ? 13 : 10) * K), Background = Brushes.Transparent, Child = grid,
-                Tag = item, Cursor = Cursors.Hand,
-                ToolTip = item.TvTool != null ? TvStatus.Tooltip(item.Tv) : WindowPicker.Tooltip(item.Windows.Count, item.Windows.Count > 0 ? Native.WindowTitle(item.Windows[0]) : null, item.Name), // 1.6.25
-            };
-            outer = btn;
-            if (card)
-            {
-                outer = new Border
-                {
-                    Width = 50 * K, Height = 48 * K, CornerRadius = new CornerRadius(16 * K),
-                    Background = T.Glass ? Brushes.Transparent : T.TileBg,
-                    BorderBrush = T.Glass ? null : T.TileBorder,
-                    BorderThickness = new Thickness(1), Child = btn, Tag = item,
-                    Margin = DockLayout.Vertical(edge) ? new Thickness(0, 2 * K, 0, 2 * K) : new Thickness(2 * K, 0, 2 * K, 0),
-                };
-            }
-            var shift = new TranslateTransform(); var poof = new ScaleTransform(1, 1); var spread = new TranslateTransform();
-            outer.RenderTransform = new TransformGroup { Children = { poof, shift, spread } }; outer.RenderTransformOrigin = new Point(0.5, 0.5);
-            _slots.Add(new Slot { Outer = outer, Scale = scale, Lift = lift, Img = img, Key = item.Key, Shift = shift, Poof = poof, Spread = spread });
-            // Windows 11 gibi: üzerinde biraz bekleyince açık pencerelerin canlı önizlemesi
-            var hover = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
-            hover.Tick += (_, _) => { hover.Stop(); if (btn.IsMouseOver) Preview((AppItem)outer.Tag, btn); };
-            btn.MouseEnter += (_, _) => { btn.Background = T.TileHover; hover.Start(); };
-            btn.MouseLeave += (_, _) => { btn.Background = Brushes.Transparent; hover.Stop(); };
-            // Basıldığı andaki ön pencere (Gravitone gibi): bırakana kadar önizleme/menü odağı değiştirse bile doğru karar
-            btn.PreviewMouseLeftButtonDown += (_, e) => { _fgAtPress = Native.GetForegroundWindow(); _press = outer; _pressAt = e.GetPosition(_panel); };
-            btn.MouseMove += (_, e) => DragMove(outer, btn, e);
-            btn.LostMouseCapture += (_, _) => { if (_drag != null && !_dragEnding) CancelDrag(); };
-            btn.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (EndDrag(outer, btn, e)) return; Click((AppItem)outer.Tag, btn); };
-            btn.MouseRightButtonUp += (_, e) => { WindowPreview.CloseCurrent(); Menu((AppItem)outer.Tag, btn); e.Handled = true; };
-            return outer;
-        }
+	private readonly StackPanel _panel = new StackPanel
+	{
+		Orientation = Orientation.Horizontal,
+		VerticalAlignment = VerticalAlignment.Center
+	};
 
-        IntPtr _fgAtPress;
+	private readonly Func<nint> _self;
 
-        // Apple sistem renkleri: yeşil (açık), gri (kapalı)
-        static readonly Brush TvOnBrush = Frozen(Color.FromRgb(0x30, 0xD1, 0x58));
-        static readonly Brush TvOffBrush = Frozen(Color.FromRgb(0x8E, 0x8E, 0x93));
-        static Brush Frozen(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
+	private string _signature = "";
 
-        /// <summary>1.6.12: TV açıkken simgenin sağ üstünde yeşil nokta; kapalıyken altta küçük gri "kapalı" rozeti.</summary>
-        void AddTvBadge(Grid grid, bool? on)
-        {
-            if (on == true)
-            {
-                grid.Children.Add(new Ellipse
-                {
-                    Width = 9 * K, Height = 9 * K, Fill = TvOnBrush, Stroke = Frozen(Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF)), StrokeThickness = 1.3 * K,
-                    HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 3 * K, 3 * K, 0),
-                    IsHitTestVisible = false,
-                });
-            }
-            else if (TvStatus.Badge(on) is { } text)
-            {
-                grid.Children.Add(new Border
-                {
-                    Background = TvOffBrush, CornerRadius = new CornerRadius(4 * K), Padding = new Thickness(3.5 * K, 0, 3.5 * K, 0.5 * K),
-                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 0.5 * K),
-                    IsHitTestVisible = false,
-                    Child = new TextBlock { Text = text, FontSize = 7.5 * K, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White },
-                });
-            }
-        }
+	private ZoomLayer _zoom;
 
-        /// <summary>Simgenin gri ve soluk kopyası (saydamlık korunur); büyütme katmanı da aynı görüntüyü çizer.</summary>
-        static ImageSource Dimmed(ImageSource src)
-        {
-            if (src is not BitmapSource bs) return src;
-            try
-            {
-                var rect = new Rect(0, 0, bs.Width, bs.Height);
-                var gray = new FormatConvertedBitmap(bs, PixelFormats.Gray8, null, 0);
-                var group = new DrawingGroup { Opacity = 0.42, OpacityMask = new ImageBrush(bs) };
-                group.Children.Add(new ImageDrawing(gray, rect));
-                var di = new DrawingImage(group);
-                di.Freeze();
-                return di;
-            }
-            catch (Exception) { return src; }
-        }
+	private readonly List<Slot> _slots = new List<Slot>();
 
-        /// <summary>1.6.12: TV Aç-Kapat: pencere açılmaz, sıçrama/Genie yok; düzen değişikliği bitince durum yeniden okunur.</summary>
-        void ToggleTv(AppItem it)
-        {
-            try { Process.Start(new ProcessStartInfo(it.Launch) { UseShellExecute = true }); } catch (Exception) { return; }
-            foreach (var ms in TvStatus.RecheckAfterClickMs)
-            {
-                var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
-                var tool = it.TvTool;
-                t.Tick += (_, _) => { t.Stop(); TvDisplay.Read(tool); _signature = ""; try { Refresh(); } catch (Exception) { } };
-                t.Start();
-            }
-        }
+	private readonly Dictionary<string, KutiDock.Core.Bouncer> _bounce = new Dictionary<string, KutiDock.Core.Bouncer>();
 
-        void Click(AppItem it, FrameworkElement target)
-        {
-            if (it.TvTool != null && it.Launch != null) { ToggleTv(it); return; }
-            var alive = it.Windows.Where(Native.IsWindowVisible).ToList();
-            if (alive.Count == 0) { Launch(it, target); return; }
-            var fg = _fgAtPress != IntPtr.Zero ? _fgAtPress : Native.GetForegroundWindow();
-            _fgAtPress = IntPtr.Zero;
-            // 1.6'daki Genie (Mac dock gibi): öndeki pencere simgeye akarak küçülür; dock'tan küçültülmüş pencere simgeden
-            // büyüyerek gelir. Genie olmazsa normal küçültme/öne getirme.
-            int front = alive.IndexOf(fg);
-            // 1.6.25: birden çok pencere (iki Gezgin klasörü gibi): her zaman seçici açılır, öndeki küçültülmez
-            if (WindowPicker.Decide(alive.Count, front >= 0) == AppClick.Picker) { Preview(it, target); return; }
-            if (front >= 0)
-            {
-                WindowPreview.CloseCurrent();
-                if (!Genie(fg, target, false)) Native.ShowWindow(fg, Native.SW_MINIMIZE);
-                _signature = "";
-                return;
-            }
-            var back = alive.FirstOrDefault(h => Native.IsIconic(h) && KutiDock.Mac.Core.ClassicGenie.HasCapture(h));
-            if (back != IntPtr.Zero && Genie(back, target, true)) { WindowPreview.CloseCurrent(); _signature = ""; return; }
-            WindowPreview.CloseCurrent();
-            if (!(Native.IsIconic(alive[0]) && Genie(alive[0], target, true))) Native.Activate(alive[0]);
-            _signature = ""; // aktif göstergesini tazele
-        }
+	private readonly Stopwatch _clock = Stopwatch.StartNew();
 
-        /// <summary>Pencerenin dock'taki simgesi (ekran pikseli). Simgesi henüz yoksa (dock saklıyken açılan uygulama) şeridin ortası.</summary>
-        (KutiDock.Mac.Interop.RECT, KutiDock.Mac.Core.DockEdge, IntPtr)? TargetFor(IntPtr hwnd)
-        {
-            try
-            {
-                var edge = S.Settings.Edge switch
-                {
-                    DockEdge.Alt => KutiDock.Mac.Core.DockEdge.Bottom, DockEdge.Sol => KutiDock.Mac.Core.DockEdge.Left,
-                    DockEdge.Sag => KutiDock.Mac.Core.DockEdge.Right, _ => (KutiDock.Mac.Core.DockEdge?)null,
-                };
-                if (edge == null || PresentationSource.FromVisual(this) == null) return null;
-                FrameworkElement el = hwnd == IntPtr.Zero ? null : _slots.FirstOrDefault(sl => sl.Outer.Tag is AppItem it && it.Windows.Contains(hwnd))?.Outer;
-                var r = el != null ? ScreenRect(el) : null;
-                // 1.6.10: simgesi henüz olmayan uygulama: simgenin dock'ta belireceği yer (son simgenin ardı)
-                r ??= NewSlotRect();
-                return r == null ? null : (r.Value, edge.Value, _self());
-            }
-            catch (Exception) { return null; }
-        }
+	private double _last;
 
-        /// <summary>1.6.7: pencere anahtarını sabitlenmiş simgeye çözer (kısaltılmış Chrome kimliği, PWA başlığı).</summary>
-        string ResolveKey(string key, string title, bool chromium) =>
-            AppGrouping.Resolve(key, title, chromium, Pinned().Select(p => (p.Key, p.Name)));
+	private bool _looping;
 
-        /// <summary>1.6.7: anahtarın dock simgesi; yoksa (dock'ta olmayan uygulama) şerit yenilenir ve yeni simge kullanılır.</summary>
-        (KutiDock.Mac.Interop.RECT, KutiDock.Mac.Core.DockEdge, IntPtr)? IconForKey(string key)
-        {
-            FrameworkElement Find() => _slots.FirstOrDefault(sl => sl.Outer.Tag is AppItem it && AppGrouping.SameKey(it.Key, key))?.Outer;
-            var el = Find();
-            if (el == null) { try { Refresh(); UpdateLayout(); } catch (Exception) { } el = Find(); }
-            return el != null ? IconTarget(el) : TargetFor(IntPtr.Zero);
-        }
+	private double _lastFrameAt;
 
-        /// <summary>Simgenin ekran dikdörtgeni, kenar ve dock penceresi (Genie hedefi); dock üstteyse ya da simge görünmüyorsa null.</summary>
-        (KutiDock.Mac.Interop.RECT, KutiDock.Mac.Core.DockEdge, IntPtr)? IconTarget(FrameworkElement target)
-        {
-            try
-            {
-                var edge = S.Settings.Edge switch
-                {
-                    DockEdge.Alt => KutiDock.Mac.Core.DockEdge.Bottom, DockEdge.Sol => KutiDock.Mac.Core.DockEdge.Left,
-                    DockEdge.Sag => KutiDock.Mac.Core.DockEdge.Right, _ => (KutiDock.Mac.Core.DockEdge?)null,
-                };
-                // 1.6.10: dock otomatik gizliyken de (görünmez pencere) simgenin açıldığındaki yeri hesaplanır
-                if (edge == null) return null;
-                var r = ScreenRect(target);
-                return r == null ? null : (r.Value, edge.Value, _self());
-            }
-            catch (Exception) { return null; }
-        }
+	private int _healCount;
 
-        /// <summary>
-        /// 1.6.10: öğenin dock açıkken duracağı ekran dikdörtgeni (piksel). Pencere gizli olsa da çalışır:
-        /// dock penceresinin ekrandaki konumu + öğenin pencere içindeki yeri × DPI; kayma animasyonunun ötelemesi çıkarılır.
-        /// </summary>
-        KutiDock.Mac.Interop.RECT? ScreenRect(FrameworkElement el)
-        {
-            if (el == null || el.ActualWidth <= 0 || PresentationSource.FromVisual(el) == null) return null;
-            var w = Window.GetWindow(el);
-            if (w == null) return null;
-            var hwnd = new System.Windows.Interop.WindowInteropHelper(w).Handle;
-            if (hwnd == IntPtr.Zero || !Native.GetWindowRect(hwnd, out var wr)) return null;
-            var tl = el.TransformToVisual(w).Transform(new Point(0, 0));
-            var br = el.TransformToVisual(w).Transform(new Point(el.ActualWidth, el.ActualHeight));
-            double sx = 0, sy = 0;
-            if (w is DockWindow dw && dw.SlideBody?.RenderTransform is TranslateTransform tt && dw.SlideBody.IsDescendantOf(w) && el.IsDescendantOf(dw.SlideBody))
-            {
-                var g = dw.SlideBody.TransformToVisual(w);
-                var o = g.Transform(new Point(0, 0)); var m = g.Transform(new Point(tt.X, tt.Y));
-                sx = m.X - o.X; sy = m.Y - o.Y; // A·t: kaymanın pencere koordinatındaki karşılığı
-            }
-            double scale = VisualTreeHelper.GetDpi(w).DpiScaleX;
-            var b = LaunchTarget.ToScreen(wr.Left, wr.Top, Math.Min(tl.X, br.X), Math.Min(tl.Y, br.Y), Math.Abs(br.X - tl.X), Math.Abs(br.Y - tl.Y), scale, sx, sy);
-            return new KutiDock.Mac.Interop.RECT(b.Left, b.Top, b.Right, b.Bottom);
-        }
+	private readonly DispatcherTimer _guard = new DispatcherTimer
+	{
+		Interval = TimeSpan.FromMilliseconds(1000.0)
+	};
 
-        /// <summary>1.6.10: yeni uygulamanın simgesinin belireceği yer: son simgenin ardı; simge yoksa şeridin ortası.</summary>
-        KutiDock.Mac.Interop.RECT? NewSlotRect()
-        {
-            var last = _slots.LastOrDefault()?.Outer;
-            var lr = last != null ? ScreenRect(last) : null;
-            var self = ScreenRect(this);
-            if (lr == null && self == null) return null;
-            (double X, double Y, double W, double H)? prev = lr is { } q ? (q.Left, q.Top, q.Right - q.Left, q.Bottom - q.Top) : null;
-            var s = self ?? lr.Value;
-            double size = 42 * K * (Window.GetWindow(this) is Window w ? VisualTreeHelper.GetDpi(w).DpiScaleX : 1);
-            var n = LaunchTarget.NextSlot(prev, DockLayout.Vertical(S.Settings.Edge), (s.Left + s.Right) / 2.0, (s.Top + s.Bottom) / 2.0, size);
-            return new KutiDock.Mac.Interop.RECT((int)Math.Round(n.X), (int)Math.Round(n.Y), (int)Math.Round(n.X + n.W), (int)Math.Round(n.Y + n.H));
-        }
+	private List<AppItem> _pinnedCache;
 
-        bool Genie(IntPtr hwnd, FrameworkElement target, bool restore)
-        {
-            if (!S.Settings.Animations) return false;
-            try
-            {
-                var edge = S.Settings.Edge switch
-                {
-                    DockEdge.Alt => KutiDock.Mac.Core.DockEdge.Bottom, DockEdge.Sol => KutiDock.Mac.Core.DockEdge.Left,
-                    DockEdge.Sag => KutiDock.Mac.Core.DockEdge.Right, _ => (KutiDock.Mac.Core.DockEdge?)null,
-                };
-                if (edge == null || !target.IsVisible) return false;
-                var a = target.PointToScreen(new Point(0, 0));
-                var b = target.PointToScreen(new Point(target.ActualWidth, target.ActualHeight));
-                var r = new KutiDock.Mac.Interop.RECT((int)Math.Min(a.X, b.X), (int)Math.Min(a.Y, b.Y), (int)Math.Max(a.X, b.X), (int)Math.Max(a.Y, b.Y));
-                return restore ? KutiDock.Mac.Core.ClassicGenie.Restore(hwnd, r, edge.Value, _self())
-                               : KutiDock.Mac.Core.ClassicGenie.Minimize(hwnd, r, edge.Value, _self());
-            }
-            catch (Exception) { return false; }
-        }
+	private DateTime _pinnedAt;
 
-        void Preview(AppItem it, FrameworkElement anchor)
-        {
-            if (it.Windows.Count == 0) return;
-            WindowPreview.Open(it.Key, it.Windows, img(it) ?? ShellIcons.Generic, anchor, S.Settings.Edge);
-        }
+	private nint _fgAtPress;
 
-        void Launch(AppItem it, FrameworkElement anchor = null)
-        {
-            if (it.Launch == null) return;
-            if (it.Windows.Count == 0 && S.Settings.Animations)
-            {
-                if (!_bounce.TryGetValue(it.Key, out var b)) _bounce[it.Key] = b = new Bouncer();
-                b.Start(BounceKind.Launch, _clock.Elapsed.TotalSeconds);
-                Loop(true);
-                // 1.6.6: ilk açılışta da pencere simgeden Genie ile büyür (PWA, uygulama, dosya, klasör)
-                // 1.7.2: düğme yeniden kurulduğunda eski anchor düşmüş olabilir; canlı anahtar aramasına düş
-                if (anchor != null) LaunchGenie.Expect(it.Key, () => (anchor.IsVisible ? IconTarget(anchor) : null) ?? IconForKey(it.Key));
-            }
-            try { Process.Start(new ProcessStartInfo(it.Launch) { UseShellExecute = true }); } catch (Exception) { }
-        }
+	private static readonly Brush TvOnBrush = Frozen(Color.FromRgb(48, 209, 88));
 
-        /// <summary>Sağ tık: pencere listesi, yeni pencere, kapat.</summary>
-        /// <summary>Simgenin dosyası: çalışıyorsa sürecin exe'si, değilse sabitlemenin hedefi (dosya olarak varsa).</summary>
-        static string RevealPath(AppItem it)
-        {
-            foreach (var h in it.Windows)
-            {
-                Native.GetWindowThreadProcessId(h, out uint pid);
-                var path = Native.ProcessPath(pid);
-                if (!string.IsNullOrEmpty(path) && File.Exists(path)) return path;
-            }
-            return !string.IsNullOrEmpty(it.Launch) && (File.Exists(it.Launch) || Directory.Exists(it.Launch)) ? it.Launch : null;
-        }
+	private static readonly Brush TvOffBrush = Frozen(Color.FromRgb(142, 142, 147));
 
-        void Menu(AppItem it, FrameworkElement target)
-        {
-            var m = new ContextMenu(); OutsideCloser.Attach(m, S.Settings.Edge);
-            var fg = Native.GetForegroundWindow();
-            var wins = it.Windows.Where(Native.IsWindowVisible).ToList();
-            foreach (var h in wins)
-            {
-                var title = Native.WindowTitle(h);
-                var mi = new MenuItem { Header = title.Length > 60 ? title[..60] + "…" : title, FontWeight = h == fg ? FontWeights.SemiBold : FontWeights.Normal };
-                if (img(it) is { } src) mi.Icon = new Image { Source = src, Width = 16, Height = 16 };
-                mi.Click += (_, _) => { Native.Activate(h); _signature = ""; };
-                m.Items.Add(mi);
-            }
-            if (it.Windows.Count > 0) m.Items.Add(new Separator());
-            if (it.Launch != null)
-            {
-                var n = new MenuItem { Header = it.Windows.Count > 0 ? "Yeni pencere" : "Aç" };
-                n.Click += (_, _) => Launch(it); m.Items.Add(n);
-            }
-            if (it.Windows.Count > 0)
-            {
-                var c = new MenuItem { Header = it.Windows.Count > 1 ? "Tüm pencereleri kapat" : "Pencereyi kapat" };
-                c.Click += (_, _) => { foreach (var h in it.Windows) Native.PostMessage(h, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero); };
-                m.Items.Add(c);
-            }
-            // 1.7.0: Dosya konumu ve Hakkında (çubuğun uygulama menüsündekiyle aynı çalışan kod: KutiDock.Mac MenuCommands)
-            var where = RevealPath(it);
-            if (where != null || it.Windows.Count > 0)
-            {
-                if (m.Items.Count > 0 && m.Items[^1] is not Separator) m.Items.Add(new Separator());
-                if (where != null)
-                {
-                    var loc = new MenuItem { Header = "Dosya konumunu göster" };
-                    loc.Click += (_, _) => KutiDock.Mac.Core.MenuCommands.Reveal(where);
-                    m.Items.Add(loc);
-                }
-                if (it.Windows.Count > 0)
-                {
-                    var about = new MenuItem { Header = it.Name + " hakkında…" };
-                    var first = it.Windows[0]; var nm = it.Name;
-                    about.Click += (_, _) => KutiDock.Mac.UI.AboutWindow.Show(KutiDock.Mac.Core.MenuCommands.About(first, nm));
-                    m.Items.Add(about);
-                }
-            }
-            // 1.6.24: kullanıcının kendi sabitlemesi
-            if (it.Pinned || it.Launch != null)
-            {
-                if (m.Items.Count > 0 && m.Items[^1] is not Separator) m.Items.Add(new Separator());
-                var pin = new MenuItem { Header = it.Pinned ? "Dock'tan kaldır" : "Dock'a sabitle" };
-                pin.Click += (_, _) => { if (it.Pinned) Unpin(it); else PinRunning(it); };
-                m.Items.Add(pin);
-            }
-            // 1.6.13: donmuş uygulama için "Görevi sonlandır" (onaysız, en altta, kırmızı). Korumalı süreçlerde gösterilmez.
-            if (it.Windows.Count > 0 && TaskKiller.Kind(it.Key, it.Windows) != KillKind.None)
-            {
-                m.Items.Add(new Separator());
-                var k = new MenuItem { Header = TaskKill.MenuText, Foreground = KillBrush };
-                var key = it.Key; var name = it.Name; var allWins = it.Windows.ToList();
-                k.Click += (_, _) => { WindowPreview.CloseCurrent(); TaskKiller.End(key, name, allWins); _signature = ""; };
-                m.Items.Add(k);
-            }
-            m.PlacementTarget = target;
-            m.Placement = Pop.Placement(S.Settings.Edge);
-            m.IsOpen = true;
-        }
+	private readonly Canvas _overlay = new Canvas
+	{
+		IsHitTestVisible = false
+	};
 
-        // ───────────── 1.6.24: kullanıcının sabitlemesi (sağ tık, sürükle-bırak, sıralama, dışarı sürükleyip kaldırma) ─────────────
-        // Sabitlenmiş uygulamalar yine görev çubuğunun "User Pinned\TaskBar" kısayollarıdır (bkz. Core/PinFolder.cs).
+	private Rectangle _marker;
 
-        static string RemovedDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "KutiDock", "kaldirilan-sabitler");
-        static PinFolder Pins => new(PinnedDir, RemovedDir);
+	private FrameworkElement _press;
 
-        /// <summary>Sürükleme sürerken dock kenara saklanmaz ve simgeler yeniden kurulmaz.</summary>
-        public static bool Dragging { get; private set; }
+	private FrameworkElement _drag;
 
-        readonly Canvas _overlay = new() { IsHitTestVisible = false };
-        System.Windows.Shapes.Rectangle _marker;
-        FrameworkElement _press, _drag; Point _pressAt; int _dragFrom, _dragTo; bool _dragOff, _dragEnding;
+	private Point _pressAt;
 
-        void PinsChanged()
-        {
-            _pinnedCache = null; _signature = "";
-            try { Refresh(); } catch (Exception) { }
-        }
+	private int _dragFrom;
 
-        void Unpin(AppItem it)
-        {
-            if (!it.Pinned || it.Launch == null) return;
-            try { Pins.Remove(it.Launch); } catch (Exception) { }
-            PinsChanged(); // çalışıyorsa sabitlenmemiş uygulama olarak kalır
-        }
+	private int _dragTo;
 
-        static IEnumerable<string> ShortcutRoots() => new[]
-        {
-            Environment.GetFolderPath(Environment.SpecialFolder.StartMenu), Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu),
-            Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory),
-        };
+	private bool _dragOff;
 
-        /// <summary>Çalışan uygulamayı sabitler: Başlat menüsü ya da masaüstünde kısayolu varsa onun kopyası, yoksa exe'ye (ya da AUMID'e) yeni kısayol.</summary>
-        void PinRunning(AppItem it, int index = int.MaxValue)
-        {
-            var key = it.Key; var name = it.Name; var target = it.Launch;
-            System.Threading.Tasks.Task.Run(() =>
-            {
-                try
-                {
-                    var lnk = PinFolder.FindShortcut(key, PinFolder.Shortcuts(ShortcutRoots()), l => LinkInfo(l).Key);
-                    if (lnk != null) Pins.AddCopy(lnk, index);
-                    else Pins.AddNew(name, path => ShellIcons.CreateLink(path, target), index);
-                }
-                catch (Exception) { }
-                Dispatcher.BeginInvoke(new Action(PinsChanged));
-            });
-        }
+	private bool _dragEnding;
 
-        /// <summary>Dock'a bırakılan dosyayı sabitler; zaten sabitliyse yalnızca yerini değiştirir. Sabitlenmiş kaçıncı sıraya gittiğini döndürür.</summary>
-        int PinPath(string path, int index)
-        {
-            string ext = Path.GetExtension(path).ToLowerInvariant();
-            bool folder = Directory.Exists(path);
-            string key = folder ? null : ext == ".exe" ? path.ToLowerInvariant() : ext == ".lnk" ? LinkInfo(path).Key : path.ToLowerInvariant();
-            var pinned = Pinned();
-            int at = key == null ? -1 : pinned.FindIndex(p => AppGrouping.SameKey(p.Key, key));
-            if (at >= 0)
-            {
-                int to = PinFolder.MoveTarget(at, index);
-                Pins.Move(pinned[at].Launch, to);
-                _pinnedCache = null;
-                return to + 1;
-            }
-            if (ext == ".lnk" || ext == ".url") Pins.AddCopy(path, index);
-            else
-            {
-                string name = folder ? (new DirectoryInfo(path).Name is { Length: > 0 } n ? n : path) : Services.AppName(path);
-                if (string.IsNullOrWhiteSpace(name)) name = Path.GetFileNameWithoutExtension(path);
-                Pins.AddNew(name, p => ShellIcons.CreateLink(p, path), index);
-            }
-            _pinnedCache = null;
-            return index + 1;
-        }
+	private static readonly IEasingFunction Ease = new CubicEase
+	{
+		EasingMode = EasingMode.EaseOut
+	};
 
-        static List<string> DroppedPaths(IDataObject data)
-        {
-            try
-            {
-                if (data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] files)
-                    return files.Where(PinFolder.CanPin).ToList();
-            }
-            catch (Exception) { }
-            return new List<string>();
-        }
+	private static readonly Brush KillBrush = Frozen(Color.FromRgb(byte.MaxValue, 69, 58));
 
-        bool Vertical => DockLayout.Vertical(S.Settings.Edge);
-        double Along(Point p) => Vertical ? p.Y : p.X;
+	public override string Id => "apps";
 
-        /// <summary>Sabitlenmiş simgelerin yerleşimdeki yerleri (dönüşümlerden etkilenmez).</summary>
-        List<(double Start, double Size)> PinnedSlots() => _slots.Where(sl => sl.Outer.Tag is AppItem { Pinned: true })
-            .Select(sl => System.Windows.Controls.Primitives.LayoutInformation.GetLayoutSlot(sl.Outer)).Select(r => Vertical ? (r.Top, r.Height) : (r.Left, r.Width)).ToList();
+	private static string PinnedDir => System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar");
 
-        void OnDragOver(object sender, DragEventArgs e)
-        {
-            e.Handled = true;
-            if (_drag != null || DroppedPaths(e.Data).Count == 0) { e.Effects = DragDropEffects.None; return; }
-            e.Effects = DragDropEffects.Link;
-            Dragging = true;
-            ShowGap(PinFolder.InsertIndex(PinnedSlots(), Along(e.GetPosition(_panel))));
-        }
+	private static string RemovedDir => System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "KutiDock", "kaldirilan-sabitler");
 
-        void OnDragLeave(object sender, DragEventArgs e)
-        {
-            e.Handled = true;
-            var p = e.GetPosition(this); // çocuklar arasında gezinirken de gelir: hâlâ şeridin içindeyse aralık kalır
-            if (p.X >= 0 && p.Y >= 0 && p.X < ActualWidth && p.Y < ActualHeight) return;
-            ClearGap(); Dragging = false;
-        }
+	private static PinFolder Pins => new PinFolder(PinnedDir, RemovedDir);
 
-        void OnDrop(object sender, DragEventArgs e)
-        {
-            e.Handled = true;
-            var paths = DroppedPaths(e.Data);
-            int index = PinFolder.InsertIndex(PinnedSlots(), Along(e.GetPosition(_panel)));
-            ClearGap(); Dragging = false;
-            if (paths.Count == 0) return;
-            e.Effects = DragDropEffects.Link;
-            foreach (var path in paths)
-                try { index = PinPath(path, index); } catch (Exception) { }
-            PinsChanged();
-        }
+	public static bool Dragging { get; private set; }
 
-        static readonly IEasingFunction Ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        static void Animate(DependencyObject o, DependencyProperty p, double to, double ms = 220) =>
-            ((IAnimatable)o).BeginAnimation(p, new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = Ease });
-        DependencyProperty ShiftProp => Vertical ? TranslateTransform.YProperty : TranslateTransform.XProperty;
+	private bool Vertical => KutiDock.Core.DockLayout.Vertical(S.Settings.Edge);
 
-        /// <summary>Dışarıdan sürüklenen dosya için aralık: önceki simgeler yarım aralık geri, sonrakiler ileri kayar; ortada ince bir çizgi.</summary>
-        void ShowGap(int index)
-        {
-            double gap = 24 * K;
-            for (int i = 0; i < _slots.Count; i++) Animate(_slots[i].Shift, ShiftProp, i < index ? -gap / 2 : gap / 2);
-            var slots = PinnedSlots();
-            double at = (slots.Count == 0 ? 0 : index == 0 ? slots[0].Start : index >= slots.Count ? slots[^1].Start + slots[^1].Size
-                : (slots[index - 1].Start + slots[index - 1].Size + slots[index].Start) / 2)
-                + (Vertical ? _panel.Margin.Top : _panel.Margin.Left); // _overlay panelin kenar boşluğunu paylaşmaz
-            if (_marker == null)
-            {
-                _marker = new System.Windows.Shapes.Rectangle { Fill = Theme.Accent, RadiusX = 1.5 * K, RadiusY = 1.5 * K, Opacity = 0 };
-                _overlay.Children.Add(_marker);
-            }
-            double len = 30 * K, thick = 3 * K;
-            _marker.Width = Vertical ? len : thick; _marker.Height = Vertical ? thick : len;
-            if (Vertical) { Canvas.SetLeft(_marker, (_panel.ActualWidth - len) / 2); Animate(_marker, Canvas.TopProperty, at - thick / 2, 120); }
-            else { Canvas.SetTop(_marker, (_panel.ActualHeight - len) / 2); Animate(_marker, Canvas.LeftProperty, at - thick / 2, 120); }
-            Animate(_marker, OpacityProperty, 1, 160);
-        }
+	private DependencyProperty ShiftProp
+	{
+		get
+		{
+			if (!Vertical)
+			{
+				return TranslateTransform.XProperty;
+			}
+			return TranslateTransform.YProperty;
+		}
+	}
 
-        void ClearGap()
-        {
-            foreach (var sl in _slots) Animate(sl.Shift, ShiftProp, 0);
-            if (_marker != null) Animate(_marker, OpacityProperty, 0, 160);
-        }
+	public AppsTile(Services s, Theme t, Func<nint> self)
+		: base(s, t, card: false)
+	{
+		_self = self;
+		base.Height = 48.0 * K;
+		Child = new Grid
+		{
+			Children = 
+			{
+				(UIElement)_panel,
+				(UIElement)_overlay
+			}
+		};
+		_panel.Background = Brushes.Transparent;
+		base.AllowDrop = true;
+		base.DragEnter += OnDragOver;
+		base.DragOver += OnDragOver;
+		base.DragLeave += OnDragLeave;
+		base.Drop += OnDrop;
+		if (KutiDock.Core.DockLayout.Vertical(s.Settings.Edge))
+		{
+			_panel.Orientation = Orientation.Vertical;
+			_panel.HorizontalAlignment = HorizontalAlignment.Center;
+			base.Height = double.NaN;
+			base.Width = 50.0 * K;
+		}
+		double num = SpreadReserve();
+		_panel.Margin = (KutiDock.Core.DockLayout.Vertical(s.Settings.Edge) ? new Thickness(0.0, num, 0.0, num) : new Thickness(num, 0.0, num, 0.0));
+		MinimizeGenie.Target = TargetFor;
+		MinimizeGenie.Enabled = () => S.Settings.Animations;
+		MinimizeGenie.Start();
+		LaunchGenie.ResolveKey = ResolveKey;
+		LaunchGenie.HasOpenWindows = (string key, nint except) => _slots.Any((Slot sl) => sl.Outer.Tag is AppItem appItem && AppGrouping.SameKey(appItem.Key, key) && appItem.Windows.Any((nint h) => h != except && Native.IsWindowVisible(h)));
+		LaunchGenie.IconFor = (string key) => () => IconForKey(key);
+		LaunchGenie.Enabled = () => S.Settings.Animations;
+		LaunchGenie.Peek = () => Window.GetWindow(this) is DockWindow dockWindow && dockWindow.PeekForLaunch();
+		LaunchGenie.Start();
+		base.MouseMove += delegate
+		{
+			Loop(on: true);
+		};
+		base.MouseLeave += delegate
+		{
+			Loop(on: true);
+		};
+		_guard.Tick += delegate
+		{
+			try
+			{
+				Guard();
+			}
+			catch (Exception)
+			{
+			}
+		};
+		base.Loaded += delegate
+		{
+			_guard.Start();
+		};
+		base.Unloaded += delegate
+		{
+			_guard.Stop();
+			try
+			{
+				ResetZoom();
+			}
+			catch (Exception)
+			{
+			}
+		};
+	}
 
-        /// <summary>Sabitlenmiş simgeyi sürükleme: dock boyunca sıralar; dock'tan uzağa çekilince soluklaşır, bırakılınca kaldırılır.</summary>
-        void DragMove(FrameworkElement outer, FrameworkElement btn, MouseEventArgs e)
-        {
-            if (e.LeftButton != MouseButtonState.Pressed) { _press = null; return; }
-            var pos = e.GetPosition(_panel);
-            if (_drag == null)
-            {
-                if (_press != outer || outer.Tag is not AppItem { Pinned: true }) return;
-                if (Math.Abs(pos.X - _pressAt.X) < 6 * K && Math.Abs(pos.Y - _pressAt.Y) < 6 * K) return;
-                _dragFrom = _dragTo = _slots.FindIndex(sl => sl.Outer == outer);
-                if (_dragFrom < 0) return;
-                _drag = outer; _dragOff = false; Dragging = true;
-                WindowPreview.CloseCurrent(); _zoom?.Clear();
-                Panel.SetZIndex(outer, 1);
-                btn.CaptureMouse();
-            }
-            var sl = _slots[_dragFrom];
-            sl.Shift.BeginAnimation(TranslateTransform.XProperty, null); sl.Shift.BeginAnimation(TranslateTransform.YProperty, null);
-            sl.Shift.X = pos.X - _pressAt.X; sl.Shift.Y = pos.Y - _pressAt.Y; // simge imleçle gider
-            double away = S.Settings.Edge switch
-            {
-                DockEdge.Alt => -pos.Y, DockEdge.Ust => pos.Y - _panel.ActualHeight, DockEdge.Sol => pos.X - _panel.ActualWidth, _ => -pos.X,
-            };
-            bool off = away > 40 * K;
-            if (off != _dragOff) { _dragOff = off; Animate(outer, OpacityProperty, off ? 0.35 : 1, 150); }
-            var slots = PinnedSlots();
-            _dragTo = off ? _dragFrom : PinFolder.MoveTarget(_dragFrom, PinFolder.InsertIndex(slots, Along(pos)));
-            double size = slots[_dragFrom].Size;
-            for (int i = 0; i < slots.Count; i++)
-            {
-                if (i == _dragFrom) continue;
-                double to = i > _dragFrom && i <= _dragTo ? -size : i < _dragFrom && i >= _dragTo ? size : 0;
-                Animate(_slots[i].Shift, ShiftProp, to);
-            }
-        }
+	private void Loop(bool on)
+	{
+		if (on != _looping)
+		{
+			_looping = on;
+			if (on)
+			{
+				_last = _clock.Elapsed.TotalSeconds;
+				CompositionTarget.Rendering += Frame;
+			}
+			else
+			{
+				CompositionTarget.Rendering -= Frame;
+			}
+		}
+	}
 
-        /// <summary>Sürükleme bittiyse sıralamayı ya da kaldırmayı uygular ve true döner (tıklama sayılmaz).</summary>
-        bool EndDrag(FrameworkElement outer, FrameworkElement btn, MouseButtonEventArgs e)
-        {
-            _press = null;
-            if (_drag == null) return false;
-            var it = _drag.Tag as AppItem; var el = _drag; int from = _dragFrom, to = _dragTo; bool off = _dragOff;
-            _dragEnding = true; btn.ReleaseMouseCapture(); _dragEnding = false;
-            _drag = null;
-            if (off && it != null)
-            {
-                // "Puf": simge büyüyüp kaybolur, sonra sabitleme kaldırılır
-                var sl = _slots[from];
-                Animate(sl.Poof, ScaleTransform.ScaleXProperty, 1.4, 200); Animate(sl.Poof, ScaleTransform.ScaleYProperty, 1.4, 200);
-                Animate(el, OpacityProperty, 0, 200);
-                var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
-                t.Tick += (_, _) => { t.Stop(); Dragging = false; Unpin(it); };
-                t.Start();
-                return true;
-            }
-            Dragging = false;
-            if (it != null && to != from)
-            {
-                try { Pins.Move(it.Launch, to); } catch (Exception) { }
-                PinsChanged();
-                return true;
-            }
-            CancelDrag();
-            return true;
-        }
+	private void Frame(object sender, EventArgs e)
+	{
+		try
+		{
+			FrameCore();
+			_lastFrameAt = _clock.Elapsed.TotalSeconds;
+		}
+		catch (Exception ex)
+		{
+			try
+			{
+				ResetZoom();
+			}
+			catch (Exception)
+			{
+			}
+			DiagLog("büyütme karesi hata verdi, simgeler geri yüklendi: " + ex.GetType().Name + " " + ex.Message);
+		}
+	}
 
-        void CancelDrag()
-        {
-            var el = _drag; _drag = null; _press = null; Dragging = false;
-            foreach (var sl in _slots) { Animate(sl.Shift, TranslateTransform.XProperty, 0); Animate(sl.Shift, TranslateTransform.YProperty, 0); }
-            if (el != null) { Animate(el, OpacityProperty, 1, 150); Panel.SetZIndex(el, 0); }
-        }
+	private static void DiagLog(string msg)
+	{
+		try
+		{
+			RotatingLog.Append(System.IO.Path.Combine(Services.DataDir, "hata.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} Dock simgeleri: {msg}\n", 1048576L);
+		}
+		catch (Exception)
+		{
+		}
+	}
 
-        static readonly Brush KillBrush = Frozen(Color.FromRgb(0xFF, 0x45, 0x3A)); // Apple systemRed (yıkıcı işlem)
+	private void Guard()
+	{
+		bool flag = false;
+		foreach (Slot slot in _slots)
+		{
+			if (slot.Img.Opacity < 1.0)
+			{
+				flag = true;
+				break;
+			}
+		}
+		if (!flag)
+		{
+			return;
+		}
+		bool flag2 = !_looping || _clock.Elapsed.TotalSeconds - _lastFrameAt > 0.75;
+		bool flag3 = _zoom == null || !_zoom.IsVisible || !_zoom.EnsureAbove(_self());
+		if (flag2 || flag3)
+		{
+			ResetZoom();
+			if (_healCount++ < 20)
+			{
+				DiagLog($"gizli kalmış simgeler geri getirildi (döngü durmuş={flag2}, katman görünmez/altta={flag3})");
+			}
+		}
+	}
 
-        static ImageSource img(AppItem it) => it.IconPath == null ? null : ShellIcons.Get(it.IconPath);
-    }
+	private double SpreadReserve()
+	{
+		if (!S.Settings.Magnification)
+		{
+			return 0.0;
+		}
+		return DockSpread.Reserve(28.0 * K, 44.0 * K, 54.0 * K, 0.5);
+	}
+
+	private void FrameCore()
+	{
+		double totalSeconds = _clock.Elapsed.TotalSeconds;
+		double dt = Math.Clamp(totalSeconds - _last, 0.0, 0.1);
+		_last = totalSeconds;
+		bool flag = KutiDock.Core.DockLayout.Vertical(S.Settings.Edge);
+		KutiDock.Core.DockEdge edge = S.Settings.Edge;
+		double iconSize = 28.0 * K;
+		double maxSize = 44.0 * K;
+		bool flag2 = ((Window.GetWindow(this) is DockWindow dockWindow) ? dockWindow.SteadyShown : base.IsVisible);
+		bool flag3 = ZoomLayerPolicy.Magnify(base.IsMouseOver, S.Settings.Magnification, Dragging, flag2);
+		Point position = Mouse.GetPosition(_panel);
+		bool flag4 = flag3;
+		(double X, double Y) tuple = KutiDock.Core.DockLayout.ZoomOrigin(edge);
+		double item = tuple.X;
+		double item2 = tuple.Y;
+		List<ZoomLayer.Item> list = new List<ZoomLayer.Item>();
+		List<Slot> list2 = new List<Slot>();
+		List<double> list3 = new List<double>();
+		foreach (Slot slot3 in _slots)
+		{
+			if (!slot3.Outer.IsLoaded)
+			{
+				continue;
+			}
+			Rect layoutSlot = LayoutInformation.GetLayoutSlot(slot3.Outer);
+			double item3 = ((!flag) ? (layoutSlot.IsEmpty ? slot3.Outer.ActualWidth : layoutSlot.Width) : (layoutSlot.IsEmpty ? slot3.Outer.ActualHeight : layoutSlot.Height));
+			double num = 1.0;
+			if (!flag2)
+			{
+				slot3.Cur = 1.0;
+				slot3.Vel = 0.0;
+			}
+			if (flag3 && !layoutSlot.IsEmpty)
+			{
+				double num2 = layoutSlot.Left + layoutSlot.Width / 2.0;
+				double num3 = layoutSlot.Top + layoutSlot.Height / 2.0;
+				num = Magnify.Scale(flag ? (position.Y - num3) : (position.X - num2), iconSize, maxSize, 1.0);
+				if (double.IsNaN(num) || double.IsInfinity(num))
+				{
+					num = 1.0;
+				}
+			}
+			(slot3.Cur, slot3.Vel) = Spring.Step(slot3.Cur, slot3.Vel, num, dt, (num > slot3.Cur) ? AppleMotion.MagnifyGrow : AppleMotion.MagnifyShrink);
+			if (double.IsNaN(slot3.Cur) || double.IsInfinity(slot3.Cur) || double.IsNaN(slot3.Vel) || double.IsInfinity(slot3.Vel))
+			{
+				slot3.Cur = 1.0;
+				slot3.Vel = 0.0;
+			}
+			if (slot3.Cur < 1.0)
+			{
+				slot3.Cur = 1.0;
+				slot3.Vel = Math.Max(0.0, slot3.Vel);
+			}
+			if (Spring.Settled(slot3.Cur, slot3.Vel, num))
+			{
+				slot3.Cur = num;
+				slot3.Vel = 0.0;
+			}
+			if (slot3.Cur != 1.0)
+			{
+				flag4 = true;
+			}
+			double num4 = 0.0;
+			if (_bounce.TryGetValue(slot3.Key, out var value) && value.IsActive)
+			{
+				num4 = value.Offset(totalSeconds) * 18.0 * K;
+				flag4 = true;
+			}
+			list.Add(new ZoomLayer.Item(slot3.Img, slot3.Img.Source, slot3.Cur, edge switch
+			{
+				KutiDock.Core.DockEdge.Sag => 0.0 - num4, 
+				KutiDock.Core.DockEdge.Sol => num4, 
+				_ => 0.0, 
+			}, edge switch
+			{
+				KutiDock.Core.DockEdge.Ust => num4, 
+				KutiDock.Core.DockEdge.Alt => 0.0 - num4, 
+				_ => 0.0, 
+			}, item, item2));
+			list2.Add(slot3);
+			list3.Add(item3);
+		}
+		double[] scales = list.Select((ZoomLayer.Item d) => d.Scale).ToArray();
+		double[] array = ((!flag2 || Dragging) ? new double[list2.Count] : DockSpread.Offsets(scales, list3, 0.5));
+		bool flag5 = false;
+		for (int num5 = 0; num5 < list2.Count && num5 < array.Length; num5++)
+		{
+			double num6 = array[num5];
+			list2[num5].Spread.X = (flag ? 0.0 : num6);
+			list2[num5].Spread.Y = (flag ? num6 : 0.0);
+			if (Math.Abs(num6) > 0.05)
+			{
+				flag5 = true;
+				flag4 = true;
+			}
+		}
+		foreach (Slot slot4 in _slots)
+		{
+			if (!list2.Contains(slot4))
+			{
+				TranslateTransform spread = slot4.Spread;
+				double x = (slot4.Spread.Y = 0.0);
+				spread.X = x;
+			}
+		}
+		double pad = 46.0 * K + SpreadReserve();
+		bool flag6 = flag5 || list.Exists((ZoomLayer.Item d) => d.Scale > 1.0005 || d.LiftX != 0.0 || d.LiftY != 0.0);
+		bool drawn = flag6 && flag2 && (_zoom ?? (_zoom = new ZoomLayer())).Draw(this, list, pad, _self());
+		if (ZoomLayerPolicy.KeepLayer(flag6, flag2, drawn))
+		{
+			foreach (Slot slot5 in _slots)
+			{
+				bool flag7 = _zoom.Drawn.Contains(slot5.Img);
+				slot5.Img.Opacity = ((!flag7) ? 1 : 0);
+				ScaleTransform scale = slot5.Scale;
+				double x = (slot5.Scale.ScaleY = 1.0);
+				scale.ScaleX = x;
+				TranslateTransform lift = slot5.Lift;
+				x = (slot5.Lift.Y = 0.0);
+				lift.X = x;
+			}
+		}
+		else
+		{
+			_zoom?.Clear();
+			for (int num10 = 0; num10 < list2.Count; num10++)
+			{
+				Slot slot2 = list2[num10];
+				slot2.Img.Opacity = 1.0;
+				ScaleTransform scale2 = slot2.Scale;
+				double x = (slot2.Scale.ScaleY = (flag6 ? slot2.Cur : 1.0));
+				scale2.ScaleX = x;
+				slot2.Lift.X = (flag6 ? list[num10].LiftX : 0.0);
+				slot2.Lift.Y = (flag6 ? list[num10].LiftY : 0.0);
+			}
+			foreach (Slot slot6 in _slots)
+			{
+				if (!list2.Contains(slot6))
+				{
+					slot6.Img.Opacity = 1.0;
+				}
+			}
+		}
+		if (flag4)
+		{
+			return;
+		}
+		_zoom?.Clear();
+		foreach (Slot slot7 in _slots)
+		{
+			slot7.Img.Opacity = 1.0;
+			TranslateTransform spread2 = slot7.Spread;
+			double x = (slot7.Spread.Y = 0.0);
+			spread2.X = x;
+		}
+		Loop(on: false);
+	}
+
+	public void ResetZoom()
+	{
+		_zoom?.Clear();
+		foreach (Slot slot in _slots)
+		{
+			slot.Cur = 1.0;
+			slot.Vel = 0.0;
+			slot.Img.Opacity = 1.0;
+			ScaleTransform scale = slot.Scale;
+			double scaleX = (slot.Scale.ScaleY = 1.0);
+			scale.ScaleX = scaleX;
+			TranslateTransform lift = slot.Lift;
+			scaleX = (slot.Lift.Y = 0.0);
+			lift.X = scaleX;
+			TranslateTransform spread = slot.Spread;
+			scaleX = (slot.Spread.Y = 0.0);
+			spread.X = scaleX;
+		}
+		if (!_bounce.Values.Any((KutiDock.Core.Bouncer b) => b.IsActive))
+		{
+			Loop(on: false);
+		}
+	}
+
+	private List<AppItem> Pinned()
+	{
+		if (_pinnedCache != null && (DateTime.Now - _pinnedAt).TotalSeconds < 30.0)
+		{
+			return _pinnedCache;
+		}
+		List<AppItem> list = new List<AppItem>();
+		try
+		{
+			foreach (string item in Pins.Ordered())
+			{
+				var (key, text) = LinkInfo(item);
+				list.Add(new AppItem
+				{
+					Key = key,
+					Name = System.IO.Path.GetFileNameWithoutExtension(item),
+					Launch = item,
+					IconPath = item,
+					Pinned = true,
+					TvTool = (TvStatus.IsTvTool(text) ? text : null)
+				});
+			}
+		}
+		catch (Exception)
+		{
+		}
+		_pinnedAt = DateTime.Now;
+		return _pinnedCache = list;
+	}
+
+	private static (string Key, string Target) LinkInfo(string lnk)
+	{
+		string text = ShellIcons.LinkTarget(lnk);
+		if (text != null && System.IO.Path.GetFileName(text).Equals("explorer.exe", StringComparison.OrdinalIgnoreCase))
+		{
+			text = null;
+		}
+		(string Args, string Aumid) tuple = ShellIcons.LinkIdentity(lnk);
+		string item = tuple.Args;
+		string item2 = tuple.Aumid;
+		string appsFolderAumid = ((text == null) ? ShellIcons.LinkAppsFolderAumid(lnk) : null);
+		return (Key: AppGrouping.PinnedKey(lnk, text, item, item2, appsFolderAumid), Target: text);
+	}
+
+	public override void Refresh()
+	{
+		if (Dragging)
+		{
+			return;
+		}
+		List<AppItem> list = (from p in Pinned()
+			select new AppItem
+			{
+				Key = p.Key,
+				Name = p.Name,
+				Launch = p.Launch,
+				IconPath = p.IconPath,
+				Pinned = true,
+				TvTool = p.TvTool
+			}).ToList();
+		foreach (AppItem item in list)
+		{
+			if (item.TvTool != null)
+			{
+				item.Tv = TvDisplay.State(item.TvTool);
+			}
+		}
+		Dictionary<string, AppItem> dictionary = list.ToDictionary((AppItem i) => i.Key, (AppItem i) => i);
+		foreach (nint item2 in Native.TaskbarWindows(_self()))
+		{
+			Native.GetWindowThreadProcessId(item2, out var pid);
+			string text = Native.ProcessPath(pid);
+			if (text == null)
+			{
+				continue;
+			}
+			bool flag = System.IO.Path.GetFileName(text).Equals("ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase);
+			bool packaged = flag || text.Contains("\\WindowsApps\\", StringComparison.OrdinalIgnoreCase);
+			string text2 = Native.AppUserModelId(item2);
+			string key = AppGrouping.WindowKey(text, text2, packaged);
+			key = ResolveKey(key, Native.WindowTitle(item2), Native.ClassName(item2).StartsWith("Chrome_WidgetWin", StringComparison.Ordinal));
+			string launch;
+			string iconPath;
+			string name;
+			if (key.StartsWith("crx:"))
+			{
+				launch = (iconPath = "shell:AppsFolder\\" + text2);
+				name = Native.WindowTitle(item2);
+			}
+			else if (key.StartsWith("aumid:"))
+			{
+				launch = (iconPath = "shell:AppsFolder\\" + text2);
+				name = (flag ? Native.WindowTitle(item2) : Services.AppName(text));
+			}
+			else
+			{
+				if (flag)
+				{
+					continue;
+				}
+				launch = (iconPath = text);
+				name = Services.AppName(text);
+			}
+			if (!dictionary.TryGetValue(key, out var value))
+			{
+				value = (dictionary[key] = new AppItem
+				{
+					Key = key,
+					Name = name,
+					Launch = launch,
+					IconPath = iconPath
+				});
+				list.Add(value);
+			}
+			value.Windows.Add(item2);
+		}
+		foreach (AppItem item3 in list)
+		{
+			if (item3.Windows.Count > 0 && _bounce.TryGetValue(item3.Key, out var value2) && value2.IsActive)
+			{
+				value2.Stop(_clock.Elapsed.TotalSeconds);
+			}
+		}
+		nint fg = Native.GetForegroundWindow();
+		string text3 = string.Join("|", list.Select((AppItem i) => i.Key + ":" + i.Windows.Count + (i.Windows.Contains(fg) ? "*" : "") + ((i.TvTool != null) ? ("#tv" + (i.Tv?.ToString() ?? "?")) : "")));
+		if (text3 == _signature)
+		{
+			UpdateHandles(list);
+			return;
+		}
+		_signature = text3;
+		_panel.Children.Clear();
+		_slots.Clear();
+		_zoom?.Clear();
+		foreach (AppItem item4 in list)
+		{
+			_panel.Children.Add(MakeButton(item4, item4.Windows.Contains(fg)));
+		}
+		if (_bounce.Values.Any((KutiDock.Core.Bouncer b) => b.IsActive))
+		{
+			Loop(on: true);
+		}
+	}
+
+	private void UpdateHandles(List<AppItem> items)
+	{
+		int num = 0;
+		foreach (FrameworkElement child in _panel.Children)
+		{
+			if (num < items.Count)
+			{
+				child.Tag = items[num];
+			}
+			num++;
+		}
+	}
+
+	private FrameworkElement MakeButton(AppItem item, bool active)
+	{
+		double width = 42.0 * K;
+		ImageSource imageSource = ShellIcons.Get(item.IconPath) ?? ShellIcons.Generic;
+		if (item.TvTool != null && item.Tv == false)
+		{
+			imageSource = Dimmed(imageSource);
+		}
+		Image image = new Image
+		{
+			Width = 28.0 * K,
+			Height = 28.0 * K,
+			Source = imageSource,
+			SnapsToDevicePixels = true
+		};
+		RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+		UIElement child = image;
+		ScaleTransform scaleTransform = new ScaleTransform(1.0, 1.0);
+		TranslateTransform translateTransform = new TranslateTransform();
+		FrameworkElement outer = null;
+		KutiDock.Core.DockEdge edge = S.Settings.Edge;
+		(double X, double Y) tuple = KutiDock.Core.DockLayout.ZoomOrigin(edge);
+		double item2 = tuple.X;
+		double item3 = tuple.Y;
+		Border element = new Border
+		{
+			Child = child,
+			RenderTransform = new TransformGroup
+			{
+				Children = 
+				{
+					(Transform)scaleTransform,
+					(Transform)translateTransform
+				}
+			},
+			RenderTransformOrigin = new Point(item2, item3)
+		};
+		Border border = new Border
+		{
+			Width = (double)(active ? 10 : 4) * K,
+			Height = 4.0 * K,
+			CornerRadius = new CornerRadius(2.0 * K),
+			Background = Theme.Accent,
+			VerticalAlignment = VerticalAlignment.Bottom,
+			HorizontalAlignment = HorizontalAlignment.Center,
+			Margin = new Thickness(0.0, 0.0, 0.0, 1.0 * K),
+			Visibility = ((item.Windows.Count <= 0) ? Visibility.Hidden : Visibility.Visible)
+		};
+		if (KutiDock.Core.DockLayout.Vertical(edge))
+		{
+			border.Width = 4.0 * K;
+			border.Height = (double)(active ? 10 : 4) * K;
+			border.VerticalAlignment = VerticalAlignment.Center;
+			border.HorizontalAlignment = ((edge != KutiDock.Core.DockEdge.Sol) ? HorizontalAlignment.Right : HorizontalAlignment.Left);
+			border.Margin = ((edge == KutiDock.Core.DockEdge.Sol) ? new Thickness(1.0 * K, 0.0, 0.0, 0.0) : new Thickness(0.0, 0.0, 1.0 * K, 0.0));
+		}
+		bool flag = item.Windows.Count == 0;
+		if (flag)
+		{
+			width = 39.0 * K;
+		}
+		Grid grid = new Grid
+		{
+			Width = width,
+			Height = (double)(flag ? 39 : 46) * K
+		};
+		grid.Children.Add(element);
+		grid.Children.Add(border);
+		if (item.TvTool != null)
+		{
+			AddTvBadge(grid, item.Tv);
+		}
+		Border btn = new Border
+		{
+			Width = width,
+			Height = (double)(flag ? 39 : 46) * K,
+			CornerRadius = new CornerRadius((double)(flag ? 13 : 10) * K),
+			Background = Brushes.Transparent,
+			Child = grid,
+			Tag = item,
+			Cursor = Cursors.Hand,
+			ToolTip = ((item.TvTool != null) ? TvStatus.Tooltip(item.Tv) : WindowPicker.Tooltip(item.Windows.Count, (item.Windows.Count > 0) ? Native.WindowTitle(item.Windows[0]) : null, item.Name))
+		};
+		outer = btn;
+		if (flag)
+		{
+			outer = new Border
+			{
+				Width = 50.0 * K,
+				Height = 48.0 * K,
+				CornerRadius = new CornerRadius(16.0 * K),
+				Background = (T.Glass ? Brushes.Transparent : T.TileBg),
+				BorderBrush = (T.Glass ? null : T.TileBorder),
+				BorderThickness = new Thickness(1.0),
+				Child = btn,
+				Tag = item,
+				Margin = (KutiDock.Core.DockLayout.Vertical(edge) ? new Thickness(0.0, 2.0 * K, 0.0, 2.0 * K) : new Thickness(2.0 * K, 0.0, 2.0 * K, 0.0))
+			};
+		}
+		TranslateTransform translateTransform2 = new TranslateTransform();
+		ScaleTransform scaleTransform2 = new ScaleTransform(1.0, 1.0);
+		TranslateTransform translateTransform3 = new TranslateTransform();
+		outer.RenderTransform = new TransformGroup
+		{
+			Children = 
+			{
+				(Transform)scaleTransform2,
+				(Transform)translateTransform2,
+				(Transform)translateTransform3
+			}
+		};
+		outer.RenderTransformOrigin = new Point(0.5, 0.5);
+		_slots.Add(new Slot
+		{
+			Outer = outer,
+			Scale = scaleTransform,
+			Lift = translateTransform,
+			Img = image,
+			Key = item.Key,
+			Shift = translateTransform2,
+			Poof = scaleTransform2,
+			Spread = translateTransform3
+		});
+		DispatcherTimer hover = new DispatcherTimer
+		{
+			Interval = TimeSpan.FromMilliseconds(450.0)
+		};
+		hover.Tick += delegate
+		{
+			hover.Stop();
+			if (btn.IsMouseOver)
+			{
+				Preview((AppItem)outer.Tag, btn);
+			}
+		};
+		btn.MouseEnter += delegate
+		{
+			btn.Background = T.TileHover;
+			hover.Start();
+		};
+		btn.MouseLeave += delegate
+		{
+			btn.Background = Brushes.Transparent;
+			hover.Stop();
+		};
+		btn.PreviewMouseLeftButtonDown += delegate(object _, MouseButtonEventArgs e)
+		{
+			_fgAtPress = Native.GetForegroundWindow();
+			_press = outer;
+			_pressAt = e.GetPosition(_panel);
+		};
+		btn.MouseMove += delegate(object _, MouseEventArgs e)
+		{
+			DragMove(outer, btn, e);
+		};
+		btn.LostMouseCapture += delegate
+		{
+			if (_drag != null && !_dragEnding)
+			{
+				CancelDrag();
+			}
+		};
+		btn.MouseLeftButtonUp += delegate(object _, MouseButtonEventArgs e)
+		{
+			e.Handled = true;
+			if (!EndDrag(outer, btn, e))
+			{
+				Click((AppItem)outer.Tag, btn);
+			}
+		};
+		btn.MouseRightButtonUp += delegate(object _, MouseButtonEventArgs e)
+		{
+			WindowPreview.CloseCurrent();
+			Menu((AppItem)outer.Tag, btn);
+			e.Handled = true;
+		};
+		return outer;
+	}
+
+	private static Brush Frozen(Color c)
+	{
+		SolidColorBrush solidColorBrush = new SolidColorBrush(c);
+		solidColorBrush.Freeze();
+		return solidColorBrush;
+	}
+
+	private void AddTvBadge(Grid grid, bool? on)
+	{
+		if (on == true)
+		{
+			grid.Children.Add(new Ellipse
+			{
+				Width = 9.0 * K,
+				Height = 9.0 * K,
+				Fill = TvOnBrush,
+				Stroke = Frozen(Color.FromArgb(230, byte.MaxValue, byte.MaxValue, byte.MaxValue)),
+				StrokeThickness = 1.3 * K,
+				HorizontalAlignment = HorizontalAlignment.Right,
+				VerticalAlignment = VerticalAlignment.Top,
+				Margin = new Thickness(0.0, 3.0 * K, 3.0 * K, 0.0),
+				IsHitTestVisible = false
+			});
+			return;
+		}
+		string text = TvStatus.Badge(on);
+		if (text != null)
+		{
+			grid.Children.Add(new Border
+			{
+				Background = TvOffBrush,
+				CornerRadius = new CornerRadius(4.0 * K),
+				Padding = new Thickness(3.5 * K, 0.0, 3.5 * K, 0.5 * K),
+				HorizontalAlignment = HorizontalAlignment.Center,
+				VerticalAlignment = VerticalAlignment.Bottom,
+				Margin = new Thickness(0.0, 0.0, 0.0, 0.5 * K),
+				IsHitTestVisible = false,
+				Child = new TextBlock
+				{
+					Text = text,
+					FontSize = 7.5 * K,
+					FontWeight = FontWeights.SemiBold,
+					Foreground = Brushes.White
+				}
+			});
+		}
+	}
+
+	private static ImageSource Dimmed(ImageSource src)
+	{
+		if (!(src is BitmapSource bitmapSource))
+		{
+			return src;
+		}
+		try
+		{
+			Rect rect = new Rect(0.0, 0.0, bitmapSource.Width, bitmapSource.Height);
+			FormatConvertedBitmap imageSource = new FormatConvertedBitmap(bitmapSource, PixelFormats.Gray8, null, 0.0);
+			DrawingImage drawingImage = new DrawingImage(new DrawingGroup
+			{
+				Opacity = 0.42,
+				OpacityMask = new ImageBrush(bitmapSource),
+				Children = { (Drawing)new ImageDrawing(imageSource, rect) }
+			});
+			drawingImage.Freeze();
+			return drawingImage;
+		}
+		catch (Exception)
+		{
+			return src;
+		}
+	}
+
+	private void ToggleTv(AppItem it)
+	{
+		try
+		{
+			Process.Start(new ProcessStartInfo(it.Launch)
+			{
+				UseShellExecute = true
+			});
+		}
+		catch (Exception)
+		{
+			return;
+		}
+		int[] recheckAfterClickMs = TvStatus.RecheckAfterClickMs;
+		foreach (int num in recheckAfterClickMs)
+		{
+			DispatcherTimer t = new DispatcherTimer
+			{
+				Interval = TimeSpan.FromMilliseconds(num)
+			};
+			string tool = it.TvTool;
+			t.Tick += delegate
+			{
+				t.Stop();
+				TvDisplay.Read(tool);
+				_signature = "";
+				try
+				{
+					Refresh();
+				}
+				catch (Exception)
+				{
+				}
+			};
+			t.Start();
+		}
+	}
+
+	private void Click(AppItem it, FrameworkElement target)
+	{
+		if (it.TvTool != null && it.Launch != null)
+		{
+			ToggleTv(it);
+			return;
+		}
+		List<nint> list = it.Windows.Where(Native.IsWindowVisible).ToList();
+		if (list.Count == 0)
+		{
+			Launch(it, target);
+			return;
+		}
+		nint num = ((_fgAtPress != IntPtr.Zero) ? _fgAtPress : Native.GetForegroundWindow());
+		_fgAtPress = IntPtr.Zero;
+		int num2 = list.IndexOf(num);
+		if (WindowPicker.Decide(list.Count, num2 >= 0) == AppClick.Picker)
+		{
+			Preview(it, target);
+			return;
+		}
+		if (num2 >= 0)
+		{
+			WindowPreview.CloseCurrent();
+			if (!Genie(num, target, restore: false))
+			{
+				Native.ShowWindow(num, 6);
+			}
+			_signature = "";
+			return;
+		}
+		nint num3 = list.FirstOrDefault((nint h) => Native.IsIconic(h) && ClassicGenie.HasCapture(h));
+		if (num3 != IntPtr.Zero && Genie(num3, target, restore: true))
+		{
+			WindowPreview.CloseCurrent();
+			_signature = "";
+			return;
+		}
+		WindowPreview.CloseCurrent();
+		if (!Native.IsIconic(list[0]) || !Genie(list[0], target, restore: true))
+		{
+			Native.Activate(list[0]);
+		}
+		_signature = "";
+	}
+
+	private (RECT, KutiDock.Mac.Core.DockEdge, nint)? TargetFor(nint hwnd)
+	{
+		try
+		{
+			KutiDock.Mac.Core.DockEdge? dockEdge = S.Settings.Edge switch
+			{
+				KutiDock.Core.DockEdge.Alt => KutiDock.Mac.Core.DockEdge.Bottom, 
+				KutiDock.Core.DockEdge.Sol => KutiDock.Mac.Core.DockEdge.Left, 
+				KutiDock.Core.DockEdge.Sag => KutiDock.Mac.Core.DockEdge.Right, 
+				_ => null, 
+			};
+			if (!dockEdge.HasValue || PresentationSource.FromVisual(this) == null)
+			{
+				return null;
+			}
+			FrameworkElement frameworkElement = ((hwnd == IntPtr.Zero) ? null : _slots.FirstOrDefault((Slot sl) => sl.Outer.Tag is AppItem appItem && appItem.Windows.Contains(hwnd))?.Outer);
+			RECT? rECT = ((frameworkElement != null) ? ScreenRect(frameworkElement) : ((RECT?)null));
+			RECT? rECT2 = rECT;
+			if (!rECT2.HasValue)
+			{
+				rECT = NewSlotRect();
+			}
+			return (!rECT.HasValue) ? (((RECT, KutiDock.Mac.Core.DockEdge, nint)?)null) : new(RECT, KutiDock.Mac.Core.DockEdge, nint)?((rECT.Value, dockEdge.Value, _self()));
+		}
+		catch (Exception)
+		{
+			return null;
+		}
+	}
+
+	private string ResolveKey(string key, string title, bool chromium)
+	{
+		return AppGrouping.Resolve(key, title, chromium, from p in Pinned()
+			select (Key: p.Key, Name: p.Name));
+	}
+
+	private (RECT, KutiDock.Mac.Core.DockEdge, nint)? IconForKey(string key)
+	{
+		FrameworkElement frameworkElement = Find();
+		if (frameworkElement == null)
+		{
+			try
+			{
+				Refresh();
+				UpdateLayout();
+			}
+			catch (Exception)
+			{
+			}
+			frameworkElement = Find();
+		}
+		if (frameworkElement == null)
+		{
+			return TargetFor(IntPtr.Zero);
+		}
+		return IconTarget(frameworkElement);
+		FrameworkElement Find()
+		{
+			return _slots.FirstOrDefault((Slot sl) => sl.Outer.Tag is AppItem appItem && AppGrouping.SameKey(appItem.Key, key))?.Outer;
+		}
+	}
+
+	private (RECT, KutiDock.Mac.Core.DockEdge, nint)? IconTarget(FrameworkElement target)
+	{
+		try
+		{
+			KutiDock.Mac.Core.DockEdge? dockEdge = S.Settings.Edge switch
+			{
+				KutiDock.Core.DockEdge.Alt => KutiDock.Mac.Core.DockEdge.Bottom, 
+				KutiDock.Core.DockEdge.Sol => KutiDock.Mac.Core.DockEdge.Left, 
+				KutiDock.Core.DockEdge.Sag => KutiDock.Mac.Core.DockEdge.Right, 
+				_ => null, 
+			};
+			if (!dockEdge.HasValue)
+			{
+				return null;
+			}
+			RECT? rECT = ScreenRect(target);
+			return (!rECT.HasValue) ? (((RECT, KutiDock.Mac.Core.DockEdge, nint)?)null) : new(RECT, KutiDock.Mac.Core.DockEdge, nint)?((rECT.Value, dockEdge.Value, _self()));
+		}
+		catch (Exception)
+		{
+			return null;
+		}
+	}
+
+	private RECT? ScreenRect(FrameworkElement el)
+	{
+		if (el == null || el.ActualWidth <= 0.0 || PresentationSource.FromVisual(el) == null)
+		{
+			return null;
+		}
+		Window window = Window.GetWindow(el);
+		if (window == null)
+		{
+			return null;
+		}
+		nint handle = new WindowInteropHelper(window).Handle;
+		if (handle == IntPtr.Zero || !Native.GetWindowRect(handle, out var r))
+		{
+			return null;
+		}
+		Point point = el.TransformToVisual(window).Transform(new Point(0.0, 0.0));
+		Point point2 = el.TransformToVisual(window).Transform(new Point(el.ActualWidth, el.ActualHeight));
+		double slideX = 0.0;
+		double slideY = 0.0;
+		if (window is DockWindow dockWindow && dockWindow.SlideBody?.RenderTransform is TranslateTransform translateTransform && dockWindow.SlideBody.IsDescendantOf(window) && el.IsDescendantOf(dockWindow.SlideBody))
+		{
+			GeneralTransform generalTransform = dockWindow.SlideBody.TransformToVisual(window);
+			Point point3 = generalTransform.Transform(new Point(0.0, 0.0));
+			Point point4 = generalTransform.Transform(new Point(translateTransform.X, translateTransform.Y));
+			slideX = point4.X - point3.X;
+			slideY = point4.Y - point3.Y;
+		}
+		double dpiScaleX = VisualTreeHelper.GetDpi(window).DpiScaleX;
+		Box box = LaunchTarget.ToScreen(r.Left, r.Top, Math.Min(point.X, point2.X), Math.Min(point.Y, point2.Y), Math.Abs(point2.X - point.X), Math.Abs(point2.Y - point.Y), dpiScaleX, slideX, slideY);
+		return new RECT(box.Left, box.Top, box.Right, box.Bottom);
+	}
+
+	private RECT? NewSlotRect()
+	{
+		FrameworkElement frameworkElement = _slots.LastOrDefault()?.Outer;
+		RECT? rECT = ((frameworkElement != null) ? ScreenRect(frameworkElement) : ((RECT?)null));
+		RECT? rECT2 = ScreenRect(this);
+		if (!rECT.HasValue && !rECT2.HasValue)
+		{
+			return null;
+		}
+		(double, double, double, double)? last;
+		if (rECT.HasValue)
+		{
+			RECT valueOrDefault = rECT.GetValueOrDefault();
+			last = (valueOrDefault.Left, valueOrDefault.Top, valueOrDefault.Right - valueOrDefault.Left, valueOrDefault.Bottom - valueOrDefault.Top);
+		}
+		else
+		{
+			last = null;
+		}
+		RECT rECT3 = rECT2 ?? rECT.Value;
+		double num = 42.0 * K;
+		Window window = Window.GetWindow(this);
+		(double, double, double, double) tuple = LaunchTarget.NextSlot(size: num * ((window != null) ? VisualTreeHelper.GetDpi(window).DpiScaleX : 1.0), last: last, vertical: KutiDock.Core.DockLayout.Vertical(S.Settings.Edge), centerX: (double)(rECT3.Left + rECT3.Right) / 2.0, centerY: (double)(rECT3.Top + rECT3.Bottom) / 2.0);
+		return new RECT((int)Math.Round(tuple.Item1), (int)Math.Round(tuple.Item2), (int)Math.Round(tuple.Item1 + tuple.Item3), (int)Math.Round(tuple.Item2 + tuple.Item4));
+	}
+
+	private bool Genie(nint hwnd, FrameworkElement target, bool restore)
+	{
+		if (!S.Settings.Animations)
+		{
+			return false;
+		}
+		try
+		{
+			KutiDock.Mac.Core.DockEdge? dockEdge = S.Settings.Edge switch
+			{
+				KutiDock.Core.DockEdge.Alt => KutiDock.Mac.Core.DockEdge.Bottom, 
+				KutiDock.Core.DockEdge.Sol => KutiDock.Mac.Core.DockEdge.Left, 
+				KutiDock.Core.DockEdge.Sag => KutiDock.Mac.Core.DockEdge.Right, 
+				_ => null, 
+			};
+			if (!dockEdge.HasValue || !target.IsVisible)
+			{
+				return false;
+			}
+			Point point = target.PointToScreen(new Point(0.0, 0.0));
+			Point point2 = target.PointToScreen(new Point(target.ActualWidth, target.ActualHeight));
+			RECT icon = new RECT((int)Math.Min(point.X, point2.X), (int)Math.Min(point.Y, point2.Y), (int)Math.Max(point.X, point2.X), (int)Math.Max(point.Y, point2.Y));
+			return restore ? ClassicGenie.Restore(hwnd, icon, dockEdge.Value, _self()) : ClassicGenie.Minimize(hwnd, icon, dockEdge.Value, _self());
+		}
+		catch (Exception)
+		{
+			return false;
+		}
+	}
+
+	private void Preview(AppItem it, FrameworkElement anchor)
+	{
+		if (it.Windows.Count != 0)
+		{
+			WindowPreview.Open(it.Key, it.Windows, img(it) ?? ShellIcons.Generic, anchor, S.Settings.Edge);
+		}
+	}
+
+	private void Launch(AppItem it, FrameworkElement anchor = null)
+	{
+		if (it.Launch == null)
+		{
+			return;
+		}
+		if (it.Windows.Count == 0 && S.Settings.Animations)
+		{
+			if (!_bounce.TryGetValue(it.Key, out var value))
+			{
+				value = (_bounce[it.Key] = new KutiDock.Core.Bouncer());
+			}
+			value.Start(KutiDock.Core.BounceKind.Launch, _clock.Elapsed.TotalSeconds);
+			Loop(on: true);
+			if (anchor != null)
+			{
+				LaunchGenie.Expect(it.Key, () => (anchor.IsVisible ? IconTarget(anchor) : (((RECT, KutiDock.Mac.Core.DockEdge, nint)?)null)) ?? IconForKey(it.Key));
+			}
+		}
+		try
+		{
+			Process.Start(new ProcessStartInfo(it.Launch)
+			{
+				UseShellExecute = true
+			});
+		}
+		catch (Exception)
+		{
+		}
+	}
+
+	private static string RevealPath(AppItem it)
+	{
+		foreach (nint window in it.Windows)
+		{
+			Native.GetWindowThreadProcessId(window, out var pid);
+			string text = Native.ProcessPath(pid);
+			if (!string.IsNullOrEmpty(text) && File.Exists(text))
+			{
+				return text;
+			}
+		}
+		if (string.IsNullOrEmpty(it.Launch) || (!File.Exists(it.Launch) && !Directory.Exists(it.Launch)))
+		{
+			return null;
+		}
+		return it.Launch;
+	}
+
+	private void Menu(AppItem it, FrameworkElement target)
+	{
+		ContextMenu contextMenu = new ContextMenu();
+		OutsideCloser.Attach(contextMenu, S.Settings.Edge);
+		nint foregroundWindow = Native.GetForegroundWindow();
+		foreach (nint h in it.Windows.Where(Native.IsWindowVisible).ToList())
+		{
+			string text = Native.WindowTitle(h);
+			MenuItem menuItem = new MenuItem
+			{
+				Header = ((text.Length > 60) ? (text.Substring(0, 60) + "…") : text),
+				FontWeight = ((h == foregroundWindow) ? FontWeights.SemiBold : FontWeights.Normal)
+			};
+			ImageSource imageSource = img(it);
+			if (imageSource != null)
+			{
+				menuItem.Icon = new Image
+				{
+					Source = imageSource,
+					Width = 16.0,
+					Height = 16.0
+				};
+			}
+			menuItem.Click += delegate
+			{
+				Native.Activate(h);
+				_signature = "";
+			};
+			contextMenu.Items.Add(menuItem);
+		}
+		if (it.Windows.Count > 0)
+		{
+			contextMenu.Items.Add(new Separator());
+		}
+		if (it.Launch != null)
+		{
+			MenuItem menuItem2 = new MenuItem
+			{
+				Header = ((it.Windows.Count > 0) ? "Yeni pencere" : "Aç")
+			};
+			menuItem2.Click += delegate
+			{
+				Launch(it);
+			};
+			contextMenu.Items.Add(menuItem2);
+		}
+		if (it.Windows.Count > 0)
+		{
+			MenuItem menuItem3 = new MenuItem
+			{
+				Header = ((it.Windows.Count > 1) ? "Tüm pencereleri kapat" : "Pencereyi kapat")
+			};
+			menuItem3.Click += delegate
+			{
+				foreach (nint window in it.Windows)
+				{
+					Native.PostMessage(window, 16u, IntPtr.Zero, IntPtr.Zero);
+				}
+			};
+			contextMenu.Items.Add(menuItem3);
+		}
+		string where = RevealPath(it);
+		if (where != null || it.Windows.Count > 0)
+		{
+			if (contextMenu.Items.Count > 0)
+			{
+				ItemCollection items = contextMenu.Items;
+				if (!(items[items.Count - 1] is Separator))
+				{
+					contextMenu.Items.Add(new Separator());
+				}
+			}
+			if (where != null)
+			{
+				MenuItem menuItem4 = new MenuItem
+				{
+					Header = "Dosya konumunu göster"
+				};
+				menuItem4.Click += delegate
+				{
+					MenuCommands.Reveal(where);
+				};
+				contextMenu.Items.Add(menuItem4);
+			}
+			if (it.Windows.Count > 0)
+			{
+				MenuItem menuItem5 = new MenuItem
+				{
+					Header = it.Name + " hakkında…"
+				};
+				nint first = it.Windows[0];
+				string nm = it.Name;
+				menuItem5.Click += delegate
+				{
+					AboutWindow.Show(MenuCommands.About(first, nm));
+				};
+				contextMenu.Items.Add(menuItem5);
+			}
+		}
+		if (it.Pinned || it.Launch != null)
+		{
+			if (contextMenu.Items.Count > 0)
+			{
+				ItemCollection items2 = contextMenu.Items;
+				if (!(items2[items2.Count - 1] is Separator))
+				{
+					contextMenu.Items.Add(new Separator());
+				}
+			}
+			MenuItem menuItem6 = new MenuItem
+			{
+				Header = (it.Pinned ? "Dock'tan kaldır" : "Dock'a sabitle")
+			};
+			menuItem6.Click += delegate
+			{
+				if (it.Pinned)
+				{
+					Unpin(it);
+				}
+				else
+				{
+					PinRunning(it);
+				}
+			};
+			contextMenu.Items.Add(menuItem6);
+		}
+		if (it.Windows.Count > 0 && TaskKiller.Kind(it.Key, it.Windows) != KillKind.None)
+		{
+			contextMenu.Items.Add(new Separator());
+			MenuItem menuItem7 = new MenuItem
+			{
+				Header = "Görevi sonlandır",
+				Foreground = KillBrush
+			};
+			string key = it.Key;
+			string name = it.Name;
+			List<nint> allWins = it.Windows.ToList();
+			menuItem7.Click += delegate
+			{
+				WindowPreview.CloseCurrent();
+				TaskKiller.End(key, name, allWins);
+				_signature = "";
+			};
+			contextMenu.Items.Add(menuItem7);
+		}
+		contextMenu.PlacementTarget = target;
+		contextMenu.Placement = Pop.Placement(S.Settings.Edge);
+		contextMenu.IsOpen = true;
+	}
+
+	private void PinsChanged()
+	{
+		_pinnedCache = null;
+		_signature = "";
+		try
+		{
+			Refresh();
+		}
+		catch (Exception)
+		{
+		}
+	}
+
+	private void Unpin(AppItem it)
+	{
+		if (it.Pinned && it.Launch != null)
+		{
+			try
+			{
+				Pins.Remove(it.Launch);
+			}
+			catch (Exception)
+			{
+			}
+			PinsChanged();
+		}
+	}
+
+	private static IEnumerable<string> ShortcutRoots()
+	{
+		return new string[4]
+		{
+			Environment.GetFolderPath(Environment.SpecialFolder.StartMenu),
+			Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu),
+			Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+			Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory)
+		};
+	}
+
+	private void PinRunning(AppItem it, int index = int.MaxValue)
+	{
+		string key = it.Key;
+		string name = it.Name;
+		string target = it.Launch;
+		Task.Run(delegate
+		{
+			try
+			{
+				string text = PinFolder.FindShortcut(key, PinFolder.Shortcuts(ShortcutRoots()), (string l) => LinkInfo(l).Key);
+				if (text != null)
+				{
+					Pins.AddCopy(text, index);
+				}
+				else
+				{
+					Pins.AddNew(name, delegate(string path)
+					{
+						ShellIcons.CreateLink(path, target);
+					}, index);
+				}
+			}
+			catch (Exception)
+			{
+			}
+			base.Dispatcher.BeginInvoke(new Action(PinsChanged));
+		});
+	}
+
+	private int PinPath(string path, int index)
+	{
+		string text = System.IO.Path.GetExtension(path).ToLowerInvariant();
+		bool flag = Directory.Exists(path);
+		string key = (flag ? null : ((text == ".exe") ? path.ToLowerInvariant() : ((text == ".lnk") ? LinkInfo(path).Key : path.ToLowerInvariant())));
+		List<AppItem> list = Pinned();
+		int num = ((key == null) ? (-1) : list.FindIndex((AppItem p) => AppGrouping.SameKey(p.Key, key)));
+		if (num >= 0)
+		{
+			int num2 = PinFolder.MoveTarget(num, index);
+			Pins.Move(list[num].Launch, num2);
+			_pinnedCache = null;
+			return num2 + 1;
+		}
+		if (text == ".lnk" || text == ".url")
+		{
+			Pins.AddCopy(path, index);
+		}
+		else
+		{
+			object obj;
+			if (!flag)
+			{
+				obj = Services.AppName(path);
+			}
+			else
+			{
+				string name = new DirectoryInfo(path).Name;
+				obj = ((name != null && name.Length > 0) ? name : path);
+			}
+			string text2 = (string)obj;
+			if (string.IsNullOrWhiteSpace(text2))
+			{
+				text2 = System.IO.Path.GetFileNameWithoutExtension(path);
+			}
+			Pins.AddNew(text2, delegate(string p)
+			{
+				ShellIcons.CreateLink(p, path);
+			}, index);
+		}
+		_pinnedCache = null;
+		return index + 1;
+	}
+
+	private static List<string> DroppedPaths(IDataObject data)
+	{
+		try
+		{
+			if (data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] source)
+			{
+				return source.Where(PinFolder.CanPin).ToList();
+			}
+		}
+		catch (Exception)
+		{
+		}
+		return new List<string>();
+	}
+
+	private double Along(Point p)
+	{
+		if (!Vertical)
+		{
+			return p.X;
+		}
+		return p.Y;
+	}
+
+	private List<(double Start, double Size)> PinnedSlots()
+	{
+		return (from sl in _slots
+			where sl.Outer.Tag is AppItem appItem && appItem.Pinned
+			select LayoutInformation.GetLayoutSlot(sl.Outer) into r
+			select (!Vertical) ? (r.Left, r.Width) : (r.Top, r.Height)).ToList();
+	}
+
+	private void OnDragOver(object sender, DragEventArgs e)
+	{
+		e.Handled = true;
+		if (_drag != null || DroppedPaths(e.Data).Count == 0)
+		{
+			e.Effects = DragDropEffects.None;
+			return;
+		}
+		e.Effects = DragDropEffects.Link;
+		Dragging = true;
+		ShowGap(PinFolder.InsertIndex(PinnedSlots(), Along(e.GetPosition(_panel))));
+	}
+
+	private void OnDragLeave(object sender, DragEventArgs e)
+	{
+		e.Handled = true;
+		Point position = e.GetPosition(this);
+		if (!(position.X >= 0.0) || !(position.Y >= 0.0) || !(position.X < base.ActualWidth) || !(position.Y < base.ActualHeight))
+		{
+			ClearGap();
+			Dragging = false;
+		}
+	}
+
+	private void OnDrop(object sender, DragEventArgs e)
+	{
+		e.Handled = true;
+		List<string> list = DroppedPaths(e.Data);
+		int index = PinFolder.InsertIndex(PinnedSlots(), Along(e.GetPosition(_panel)));
+		ClearGap();
+		Dragging = false;
+		if (list.Count == 0)
+		{
+			return;
+		}
+		e.Effects = DragDropEffects.Link;
+		foreach (string item in list)
+		{
+			try
+			{
+				index = PinPath(item, index);
+			}
+			catch (Exception)
+			{
+			}
+		}
+		PinsChanged();
+	}
+
+	private static void Animate(DependencyObject o, DependencyProperty p, double to, double ms = 220.0)
+	{
+		((IAnimatable)o).BeginAnimation(p, new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms))
+		{
+			EasingFunction = Ease
+		});
+	}
+
+	private void ShowGap(int index)
+	{
+		double num = 24.0 * K;
+		for (int i = 0; i < _slots.Count; i++)
+		{
+			Animate(_slots[i].Shift, ShiftProp, (i < index) ? ((0.0 - num) / 2.0) : (num / 2.0));
+		}
+		List<(double, double)> list = PinnedSlots();
+		double num2;
+		if (list.Count != 0)
+		{
+			if (index != 0)
+			{
+				if (index < list.Count)
+				{
+					num2 = (list[index - 1].Item1 + list[index - 1].Item2 + list[index].Item1) / 2.0;
+				}
+				else
+				{
+					num2 = list[list.Count - 1].Item1 + list[list.Count - 1].Item2;
+				}
+			}
+			else
+			{
+				num2 = list[0].Item1;
+			}
+		}
+		else
+		{
+			num2 = 0.0;
+		}
+		double num3 = num2 + (Vertical ? _panel.Margin.Top : _panel.Margin.Left);
+		if (_marker == null)
+		{
+			_marker = new Rectangle
+			{
+				Fill = Theme.Accent,
+				RadiusX = 1.5 * K,
+				RadiusY = 1.5 * K,
+				Opacity = 0.0
+			};
+			_overlay.Children.Add(_marker);
+		}
+		double num4 = 30.0 * K;
+		double num5 = 3.0 * K;
+		_marker.Width = (Vertical ? num4 : num5);
+		_marker.Height = (Vertical ? num5 : num4);
+		if (Vertical)
+		{
+			Canvas.SetLeft(_marker, (_panel.ActualWidth - num4) / 2.0);
+			Animate(_marker, Canvas.TopProperty, num3 - num5 / 2.0, 120.0);
+		}
+		else
+		{
+			Canvas.SetTop(_marker, (_panel.ActualHeight - num4) / 2.0);
+			Animate(_marker, Canvas.LeftProperty, num3 - num5 / 2.0, 120.0);
+		}
+		Animate(_marker, UIElement.OpacityProperty, 1.0, 160.0);
+	}
+
+	private void ClearGap()
+	{
+		foreach (Slot slot in _slots)
+		{
+			Animate(slot.Shift, ShiftProp, 0.0);
+		}
+		if (_marker != null)
+		{
+			Animate(_marker, UIElement.OpacityProperty, 0.0, 160.0);
+		}
+	}
+
+	private void DragMove(FrameworkElement outer, FrameworkElement btn, MouseEventArgs e)
+	{
+		if (e.LeftButton != MouseButtonState.Pressed)
+		{
+			_press = null;
+			return;
+		}
+		Point position = e.GetPosition(_panel);
+		if (_drag == null)
+		{
+			if (_press != outer || !(outer.Tag is AppItem { Pinned: not false }) || (Math.Abs(position.X - _pressAt.X) < 6.0 * K && Math.Abs(position.Y - _pressAt.Y) < 6.0 * K))
+			{
+				return;
+			}
+			_dragFrom = (_dragTo = _slots.FindIndex((Slot sl) => sl.Outer == outer));
+			if (_dragFrom < 0)
+			{
+				return;
+			}
+			_drag = outer;
+			_dragOff = false;
+			Dragging = true;
+			WindowPreview.CloseCurrent();
+			_zoom?.Clear();
+			Panel.SetZIndex(outer, 1);
+			btn.CaptureMouse();
+		}
+		Slot slot = _slots[_dragFrom];
+		slot.Shift.BeginAnimation(TranslateTransform.XProperty, null);
+		slot.Shift.BeginAnimation(TranslateTransform.YProperty, null);
+		slot.Shift.X = position.X - _pressAt.X;
+		slot.Shift.Y = position.Y - _pressAt.Y;
+		bool flag = S.Settings.Edge switch
+		{
+			KutiDock.Core.DockEdge.Alt => 0.0 - position.Y, 
+			KutiDock.Core.DockEdge.Ust => position.Y - _panel.ActualHeight, 
+			KutiDock.Core.DockEdge.Sol => position.X - _panel.ActualWidth, 
+			_ => 0.0 - position.X, 
+		} > 40.0 * K;
+		if (flag != _dragOff)
+		{
+			_dragOff = flag;
+			Animate(outer, UIElement.OpacityProperty, flag ? 0.35 : 1.0, 150.0);
+		}
+		List<(double, double)> list = PinnedSlots();
+		_dragTo = (flag ? _dragFrom : PinFolder.MoveTarget(_dragFrom, PinFolder.InsertIndex(list, Along(position))));
+		double item = list[_dragFrom].Item2;
+		for (int num = 0; num < list.Count; num++)
+		{
+			if (num != _dragFrom)
+			{
+				double to = ((num > _dragFrom && num <= _dragTo) ? (0.0 - item) : ((num < _dragFrom && num >= _dragTo) ? item : 0.0));
+				Animate(_slots[num].Shift, ShiftProp, to);
+			}
+		}
+	}
+
+	private bool EndDrag(FrameworkElement outer, FrameworkElement btn, MouseButtonEventArgs e)
+	{
+		_press = null;
+		if (_drag == null)
+		{
+			return false;
+		}
+		AppItem it = _drag.Tag as AppItem;
+		FrameworkElement drag = _drag;
+		int dragFrom = _dragFrom;
+		int dragTo = _dragTo;
+		bool dragOff = _dragOff;
+		_dragEnding = true;
+		btn.ReleaseMouseCapture();
+		_dragEnding = false;
+		_drag = null;
+		if (dragOff && it != null)
+		{
+			Slot slot = _slots[dragFrom];
+			Animate(slot.Poof, ScaleTransform.ScaleXProperty, 1.4, 200.0);
+			Animate(slot.Poof, ScaleTransform.ScaleYProperty, 1.4, 200.0);
+			Animate(drag, UIElement.OpacityProperty, 0.0, 200.0);
+			DispatcherTimer t = new DispatcherTimer
+			{
+				Interval = TimeSpan.FromMilliseconds(220.0)
+			};
+			t.Tick += delegate
+			{
+				t.Stop();
+				Dragging = false;
+				Unpin(it);
+			};
+			t.Start();
+			return true;
+		}
+		Dragging = false;
+		if (it != null && dragTo != dragFrom)
+		{
+			try
+			{
+				Pins.Move(it.Launch, dragTo);
+			}
+			catch (Exception)
+			{
+			}
+			PinsChanged();
+			return true;
+		}
+		CancelDrag();
+		return true;
+	}
+
+	private void CancelDrag()
+	{
+		FrameworkElement drag = _drag;
+		_drag = null;
+		_press = null;
+		Dragging = false;
+		foreach (Slot slot in _slots)
+		{
+			Animate(slot.Shift, TranslateTransform.XProperty, 0.0);
+			Animate(slot.Shift, TranslateTransform.YProperty, 0.0);
+		}
+		if (drag != null)
+		{
+			Animate(drag, UIElement.OpacityProperty, 1.0, 150.0);
+			Panel.SetZIndex(drag, 0);
+		}
+	}
+
+	private static ImageSource img(AppItem it)
+	{
+		if (it.IconPath != null)
+		{
+			return ShellIcons.Get(it.IconPath);
+		}
+		return null;
+	}
 }

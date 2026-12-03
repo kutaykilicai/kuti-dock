@@ -5,126 +5,199 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 
-namespace KutiDock.Tiles
+namespace KutiDock.Tiles;
+
+internal sealed class ZoomLayer : Window
 {
-    /// <summary>
-    /// Klasik dock'un büyüyen simgeleri için şeffaf, tıklamayı geçiren katman. Büyüyen/zıplayan simgeler dock'un üstünde
-    /// buraya çizilir: dock'un yuvarlak köşeli bölgesi ve bulanıklığı onları kesmez, şeridin yerleşimi de değişmez.
-    /// </summary>
-    internal sealed class ZoomLayer : Window
-    {
-        public readonly record struct Item(FrameworkElement Host, ImageSource Source, double Scale, double LiftX, double LiftY, double OriginX, double OriginY);
+	public readonly record struct Item(FrameworkElement Host, ImageSource Source, double Scale, double LiftX, double LiftY, double OriginX, double OriginY);
 
-        readonly Canvas _canvas = new() { IsHitTestVisible = false };
-        readonly Dictionary<FrameworkElement, Image> _images = new();
-        IntPtr _hwnd;
-        (int X, int Y, int W, int H) _rect;
+	private readonly Canvas _canvas = new Canvas
+	{
+		IsHitTestVisible = false
+	};
 
-        /// <summary>1.6.28: son Draw'da katmana gerçekten çizilen simgeler. Dock'taki asıl simge YALNIZCA bunlar için gizlenir (çizilmeyen simge kaybolmaz).</summary>
-        public readonly HashSet<FrameworkElement> Drawn = new();
+	private readonly Dictionary<FrameworkElement, Image> _images = new Dictionary<FrameworkElement, Image>();
 
-        /// <summary>
-        /// 1.6.28: katman gerçekten ekranda ve dock penceresinin ÜSTÜNDE mi. Dock (aynı en üst bantta) sonradan öne alınırsa
-        /// (gizlenip yeniden gösterilme, Gezgin yeniden başlaması, başka bir en üst pencere) katman altında kalır; asıl simgeler
-        /// gizli olduğu için simgeler "kaybolurdu". Altındaysa yeniden öne alınır; yine olmazsa false döner.
-        /// </summary>
-        public bool EnsureAbove(IntPtr dock)
-        {
-            if (_hwnd == IntPtr.Zero || !Native.IsWindowVisible(_hwnd)) return false;
-            if (dock == IntPtr.Zero) return true;
-            if (!Below(dock)) return true;
-            Native.SetWindowPos(_hwnd, new IntPtr(-1) /*HWND_TOPMOST*/, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
-            return !Below(dock);
-        }
+	private nint _hwnd;
 
-        /// <summary>Katmanın üstündeki pencereler arasında <paramref name="dock"/> var mı (Z sırasında yukarı doğru yürür).</summary>
-        bool Below(IntPtr dock)
-        {
-            var h = Native.GetWindow(_hwnd, Native.GW_HWNDPREV);
-            for (int i = 0; h != IntPtr.Zero && i < 2000; i++, h = Native.GetWindow(h, Native.GW_HWNDPREV))
-                if (h == dock) return true;
-            return false;
-        }
+	private (int X, int Y, int W, int H) _rect;
 
-        public ZoomLayer()
-        {
-            WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent;
-            ResizeMode = ResizeMode.NoResize; ShowInTaskbar = false; Topmost = true; ShowActivated = false; IsHitTestVisible = false;
-            Left = -32000; Top = -32000; Width = 1; Height = 1; Content = _canvas; Title = "Kuti Dock büyütme";
-            SourceInitialized += (_, _) =>
-            {
-                _hwnd = new WindowInteropHelper(this).Handle;
-                long ex = Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE).ToInt64();
-                Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, new IntPtr(ex | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | 0x20 /*WS_EX_TRANSPARENT*/));
-                // Büyümüş simgenin opak pikselleri de tıklamayı/fareyi almasın: altındaki dock alsın
-                HwndSource.FromHwnd(_hwnd)?.AddHook((IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) =>
-                {
-                    if (msg != 0x84 /*WM_NCHITTEST*/) return IntPtr.Zero;
-                    handled = true;
-                    return new IntPtr(-1); // HTTRANSPARENT
-                });
-            };
-        }
+	public readonly HashSet<FrameworkElement> Drawn = new HashSet<FrameworkElement>();
 
-        /// <summary>Simgeleri büyümüş hâlleriyle çizer. <paramref name="pad"/>: şeridin çevresinde ayrılan boşluk (şerit DIP'i).</summary>
-        public bool Draw(FrameworkElement strip, IReadOnlyList<Item> items, double pad, IntPtr dock = default)
-        {
-            Drawn.Clear();
-            try
-            {
-                if (!strip.IsVisible || PresentationSource.FromVisual(strip) == null) return false;
-                var a = strip.PointToScreen(new Point(-pad, -pad));
-                var b = strip.PointToScreen(new Point(strip.ActualWidth + pad, strip.ActualHeight + pad));
-                int rx = (int)Math.Floor(Math.Min(a.X, b.X)), ry = (int)Math.Floor(Math.Min(a.Y, b.Y));
-                int rr = rx + (int)Math.Ceiling(Math.Abs(b.X - a.X)), rb = ry + (int)Math.Ceiling(Math.Abs(b.Y - a.Y));
-                // 1.6.9: katman şeridin ekranından dışarı (yan ekrana) taşmaz; büyüyen simge ekran kenarında içeri itilir
-                var mon = Native.MonitorAt((rx + rr) / 2, (ry + rb) / 2, Native.MONITOR_DEFAULTTONEAREST);
-                if (Native.MonitorBox(mon, out var mb, out _))
-                { rx = Math.Max(rx, mb.Left); ry = Math.Max(ry, mb.Top); rr = Math.Min(rr, mb.Right); rb = Math.Min(rb, mb.Bottom); }
-                if (rr - rx < 2 || rb - ry < 2) return false;
-                var r = (rx, ry, rr - rx, rb - ry);
-                if (!IsVisible) Show();
-                if (_hwnd == IntPtr.Zero) return false;
-                if (r != _rect)
-                {
-                    // dock'un üstünde (her ikisi de en üstte; bu sonra konur)
-                    _rect = r;
-                    Native.SetWindowPos(_hwnd, new IntPtr(-1) /*HWND_TOPMOST*/, r.Item1, r.Item2, r.Item3, r.Item4, Native.SWP_NOACTIVATE);
-                }
+	public bool EnsureAbove(nint dock)
+	{
+		if (_hwnd == IntPtr.Zero || !Native.IsWindowVisible(_hwnd))
+		{
+			return false;
+		}
+		if (dock == IntPtr.Zero)
+		{
+			return true;
+		}
+		if (!Below(dock))
+		{
+			return true;
+		}
+		Native.SetWindowPos(_hwnd, new IntPtr(-1), 0, 0, 0, 0, 19u);
+		return !Below(dock);
+	}
 
-                var keep = new HashSet<FrameworkElement>();
-                foreach (var it in items)
-                {
-                    var h = it.Host;
-                    if (!h.IsVisible || h.ActualWidth <= 0) continue;
-                    var p0 = _canvas.PointFromScreen(h.PointToScreen(new Point(0, 0)));
-                    var p1 = _canvas.PointFromScreen(h.PointToScreen(new Point(h.ActualWidth, h.ActualHeight)));
-                    double rw = p1.X - p0.X, rh = p1.Y - p0.Y, f = rw / h.ActualWidth;
-                    double sw = rw * it.Scale, sh = rh * it.Scale;
-                    if (!_images.TryGetValue(h, out var img))
-                    {
-                        img = new Image { IsHitTestVisible = false };
-                        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-                        _images[h] = img; _canvas.Children.Add(img);
-                    }
-                    img.Source = it.Source; img.Width = sw; img.Height = sh;
-                    double cw = _rect.W / Math.Max(0.1, VisualTreeHelper.GetDpi(this).DpiScaleX), ch = _rect.H / Math.Max(0.1, VisualTreeHelper.GetDpi(this).DpiScaleY);
-                    Canvas.SetLeft(img, Math.Clamp(p0.X + it.OriginX * (rw - sw) + it.LiftX * f, 0, Math.Max(0, cw - sw)));
-                    Canvas.SetTop(img, Math.Clamp(p0.Y + it.OriginY * (rh - sh) + it.LiftY * f, 0, Math.Max(0, ch - sh)));
-                    keep.Add(h); Drawn.Add(h);
-                }
-                foreach (var gone in new List<FrameworkElement>(_images.Keys))
-                    if (!keep.Contains(gone)) { _canvas.Children.Remove(_images[gone]); _images.Remove(gone); }
-                if (!EnsureAbove(dock)) { Drawn.Clear(); return false; }
-                return true;
-            }
-            catch (Exception) { Drawn.Clear(); return false; }
-        }
+	private bool Below(nint dock)
+	{
+		nint window = Native.GetWindow(_hwnd, 3u);
+		int num = 0;
+		while (window != IntPtr.Zero && num < 2000)
+		{
+			if (window == dock)
+			{
+				return true;
+			}
+			num++;
+			window = Native.GetWindow(window, 3u);
+		}
+		return false;
+	}
 
-        public void Clear()
-        {
-            if (IsVisible) Hide();
-            Drawn.Clear(); _canvas.Children.Clear(); _images.Clear(); _rect = default;
-        }
-    }
+	public ZoomLayer()
+	{
+		base.WindowStyle = WindowStyle.None;
+		base.AllowsTransparency = true;
+		base.Background = Brushes.Transparent;
+		base.ResizeMode = ResizeMode.NoResize;
+		base.ShowInTaskbar = false;
+		base.Topmost = true;
+		base.ShowActivated = false;
+		base.IsHitTestVisible = false;
+		base.Left = -32000.0;
+		base.Top = -32000.0;
+		base.Width = 1.0;
+		base.Height = 1.0;
+		base.Content = _canvas;
+		base.Title = "Kuti Dock büyütme";
+		base.SourceInitialized += delegate
+		{
+			_hwnd = new WindowInteropHelper(this).Handle;
+			long num = ((IntPtr)Native.GetWindowLongPtr(_hwnd, -20)).ToInt64();
+			Native.SetWindowLongPtr(_hwnd, -20, new IntPtr(num | 0x80 | 0x8000000 | 0x20));
+			HwndSource.FromHwnd(_hwnd)?.AddHook(delegate(nint h, int msg, nint w, nint l, ref bool handled)
+			{
+				if (msg != 132)
+				{
+					return IntPtr.Zero;
+				}
+				handled = true;
+				return new IntPtr(-1);
+			});
+		};
+	}
+
+	public bool Draw(FrameworkElement strip, IReadOnlyList<Item> items, double pad, nint dock = 0)
+	{
+		Drawn.Clear();
+		try
+		{
+			if (!strip.IsVisible || PresentationSource.FromVisual(strip) == null)
+			{
+				return false;
+			}
+			Point point = strip.PointToScreen(new Point(0.0 - pad, 0.0 - pad));
+			Point point2 = strip.PointToScreen(new Point(strip.ActualWidth + pad, strip.ActualHeight + pad));
+			int num = (int)Math.Floor(Math.Min(point.X, point2.X));
+			int num2 = (int)Math.Floor(Math.Min(point.Y, point2.Y));
+			int num3 = num + (int)Math.Ceiling(Math.Abs(point2.X - point.X));
+			int num4 = num2 + (int)Math.Ceiling(Math.Abs(point2.Y - point.Y));
+			if (Native.MonitorBox(Native.MonitorAt((num + num3) / 2, (num2 + num4) / 2, 2u), out var monitor, out var _))
+			{
+				num = Math.Max(num, monitor.Left);
+				num2 = Math.Max(num2, monitor.Top);
+				num3 = Math.Min(num3, monitor.Right);
+				num4 = Math.Min(num4, monitor.Bottom);
+			}
+			if (num3 - num < 2 || num4 - num2 < 2)
+			{
+				return false;
+			}
+			(int, int, int, int) tuple = (num, num2, num3 - num, num4 - num2);
+			if (!base.IsVisible)
+			{
+				Show();
+			}
+			if (_hwnd == IntPtr.Zero)
+			{
+				return false;
+			}
+			(int, int, int, int) tuple2 = tuple;
+			(int, int, int, int) rect = _rect;
+			if (tuple2.Item1 != rect.Item1 || tuple2.Item2 != rect.Item2 || tuple2.Item3 != rect.Item3 || tuple2.Item4 != rect.Item4)
+			{
+				_rect = tuple;
+				Native.SetWindowPos(_hwnd, new IntPtr(-1), tuple.Item1, tuple.Item2, tuple.Item3, tuple.Item4, 16u);
+			}
+			HashSet<FrameworkElement> hashSet = new HashSet<FrameworkElement>();
+			foreach (Item item in items)
+			{
+				FrameworkElement host = item.Host;
+				if (host.IsVisible && !(host.ActualWidth <= 0.0))
+				{
+					Point point3 = _canvas.PointFromScreen(host.PointToScreen(new Point(0.0, 0.0)));
+					Point point4 = _canvas.PointFromScreen(host.PointToScreen(new Point(host.ActualWidth, host.ActualHeight)));
+					double num5 = point4.X - point3.X;
+					double num6 = point4.Y - point3.Y;
+					double num7 = num5 / host.ActualWidth;
+					double num8 = num5 * item.Scale;
+					double num9 = num6 * item.Scale;
+					if (!_images.TryGetValue(host, out var value))
+					{
+						value = new Image
+						{
+							IsHitTestVisible = false
+						};
+						RenderOptions.SetBitmapScalingMode(value, BitmapScalingMode.HighQuality);
+						_images[host] = value;
+						_canvas.Children.Add(value);
+					}
+					value.Source = item.Source;
+					value.Width = num8;
+					value.Height = num9;
+					double num10 = (double)_rect.W / Math.Max(0.1, VisualTreeHelper.GetDpi(this).DpiScaleX);
+					double num11 = (double)_rect.H / Math.Max(0.1, VisualTreeHelper.GetDpi(this).DpiScaleY);
+					Canvas.SetLeft(value, Math.Clamp(point3.X + item.OriginX * (num5 - num8) + item.LiftX * num7, 0.0, Math.Max(0.0, num10 - num8)));
+					Canvas.SetTop(value, Math.Clamp(point3.Y + item.OriginY * (num6 - num9) + item.LiftY * num7, 0.0, Math.Max(0.0, num11 - num9)));
+					hashSet.Add(host);
+					Drawn.Add(host);
+				}
+			}
+			foreach (FrameworkElement item2 in new List<FrameworkElement>(_images.Keys))
+			{
+				if (!hashSet.Contains(item2))
+				{
+					_canvas.Children.Remove(_images[item2]);
+					_images.Remove(item2);
+				}
+			}
+			if (!EnsureAbove(dock))
+			{
+				Drawn.Clear();
+				return false;
+			}
+			return true;
+		}
+		catch (Exception)
+		{
+			Drawn.Clear();
+			return false;
+		}
+	}
+
+	public void Clear()
+	{
+		if (base.IsVisible)
+		{
+			Hide();
+		}
+		Drawn.Clear();
+		_canvas.Children.Clear();
+		_images.Clear();
+		_rect = default((int, int, int, int));
+	}
 }

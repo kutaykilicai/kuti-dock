@@ -1,424 +1,888 @@
 using System;
+using System.CodeDom.Compiler;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Forms;
+using System.Windows.Media;
+using System.Windows.Threading;
 using KutiDock.Core;
+using KutiDock.Mac.Core;
+using KutiDock.Mac.Interop;
+using KutiDock.Mac.UI;
 using KutiDock.Tiles;
-using Forms = System.Windows.Forms;
+using Microsoft.Win32;
 
-namespace KutiDock
+namespace KutiDock;
+
+public partial class App : System.Windows.Application
 {
-    public partial class App : Application
-    {
-        static Mutex _single;
-        static int _selfRestart; // 0 hazır, 1 deneniyor, 2 yeni kopya başlatıldı
-        Services _services;
-        WallpaperGuard _wallpaperGuard;
-        DockWindow _dock, _dockRight;           // Kuti widget şeridi (Mac dock açıkken altta sol ve sağ grup)
-        KutiDock.Mac.UI.DockWindow _mac;         // Gravitone motoru: macOS dock + menü çubuğu
-        KutiDock.Mac.Core.DockConfig _macConfig;
-        KutiDock.Mac.UI.MenuBars _classicBar;    // klasik modda da üstteki menü çubuğu (Mac dock açıkken onu Mac dock gösterir)
-        bool _barEvents;
-        Forms.NotifyIcon _tray;
-        SettingsWindow _settingsWindow;
-        static string SettingsPath => Path.Combine(Services.DataDir, "ayarlar.json");
+	private static Mutex _single;
 
-        protected override void OnStartup(StartupEventArgs e)
-        {
-            base.OnStartup(e);
-            // Yardımcı kipler (pencere açmaz): görev çubuğu bekçisi ve yönetici gerektiren temizlik
-            if (e.Args.Length > 0 && e.Args[0] == TaskbarRemover.GuardArg) { Shutdown(TaskbarRemover.RunGuard(e.Args)); return; }
-            if (e.Args.Length > 0 && e.Args[0] == Optimizer.AdminArg) { Shutdown(Optimizer.RunAdmin(e.Args)); return; }
-            // Gravitone'un "güvenli tasarım" bekçisi ve acil durum anahtarları (pencere açmaz)
-            switch (e.Args.FirstOrDefault())
-            {
-                case KutiDock.Mac.Core.Guard.SpawnArg: Shutdown(KutiDock.Mac.Core.Guard.RunSpawner(e.Args)); return;
-                case KutiDock.Mac.Core.Guard.WatchArg: Shutdown(KutiDock.Mac.Core.Guard.RunGuard(e.Args)); return;
-                case "--ses-tani": SesTani(); Shutdown(0); return; // 1.6.6: pencere açmadan ses arayüzü denetimi
-                case "--everything-tani": EverythingTani(e.Args); return; // 1.6.14: pencere açmadan Everything uçtan uca denetimi
-                case PinSelfTest.Arg: Shutdown(PinSelfTest.Run(e.Args)); return; // 1.6.24: sabitleme mantığı, gerçek sabitlemelere dokunmadan
-                case PickerSelfTest.Arg: Shutdown(PickerSelfTest.Run(e.Args)); return; // 1.6.25: pencere seçici, açık pencereleri yalnızca okur
-                case V170SelfTest.FullscreenArg: Shutdown(V170SelfTest.Fullscreen()); return; // 1.7.0: tam ekran taraması, yalnızca okur
-                case V170SelfTest.SearchArg: V170SelfTest.Search(e.Args).ContinueWith(_ => Dispatcher.Invoke(() => Shutdown(0))); return;
-                case V170SelfTest.MenuArg: V170SelfTest.Menu().ContinueWith(_ => Dispatcher.Invoke(() => Shutdown(0))); return;
-                case "--restore-taskbar": KutiDock.Mac.Core.TaskbarState.Restore(force: true); Shutdown(0); return;
-                case KutiDock.Mac.Core.AutoStart.FallbackArg: KutiDock.Mac.Core.TaskbarState.RestoreIfOrphaned(); Shutdown(0); return;
-            }
-            _single = new Mutex(true, "KutiDock.TekKopya", out bool first);
-            if (!first) { Shutdown(); return; }
+	private static int _selfRestart;
 
-            DispatcherUnhandledException += (_, ex) =>
-            {
-                Log(ex.Exception); ex.Handled = true;
-                if (RenderRestartPolicy.IsRenderFailure(ex.Exception)) TrySelfRestart();
-            };
-            KutiDock.Mac.Core.GenieRenderer.DeviceLost += () =>
-            {
-                var d = Current?.Dispatcher;
-                if (d == null) TrySelfRestart();
-                else if (d.CheckAccess()) TrySelfRestart();
-                else d.BeginInvoke(new Action(TrySelfRestart));
-            };
-            AppDomain.CurrentDomain.UnhandledException += (_, ex) =>
-            {
-                Log(ex.ExceptionObject as Exception);
-                if (Volatile.Read(ref _selfRestart) == 2) return;
-                AppBar.RestoreTaskbar(); TaskbarRemover.SetEnabled(false);
-                try { LaunchGenie.RevealAll(); } catch (Exception) { } // saydam tutulan yeni pencere görünür kalsın
-                KutiDock.Mac.Core.TaskbarState.Restore(onlyForPid: Environment.ProcessId);
-            };
-            AppDomain.CurrentDomain.ProcessExit += (_, _) =>
-            {
-                if (Volatile.Read(ref _selfRestart) == 2) return;
-                KutiDock.Mac.Core.TaskbarState.Restore(onlyForPid: Environment.ProcessId);
-            };
-            // Oturum açılışında Explorer görev çubuğunu kurmadan başlamış olabilir: tepsi ve app bar'lar onu ister
-            if (e.Args.Contains(KutiDock.Mac.Core.AutoStart.AutoStartArg)) WaitForExplorer();
+	private Services _services;
 
-            // Eski adın (Kutay Dock) ayarları ve Cursor oturumu yeni klasöre bir kez kopyalanır
-            try { DataMigration.Run(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "KutayDock"), Services.DataDir); } catch (Exception) { }
-            TaskbarRemover.RestoreOrphaned();
-            AppBar.ShowAllTaskbars();
-            var settings = Settings.Load(SettingsPath);
-            if (!File.Exists(SettingsPath)) { try { settings.Save(SettingsPath); } catch (Exception) { } }
-            CoreAudio.Error = (w, ex) => Log(new Exception("Ses: " + w, ex));
-            _services = new Services(settings);
-            KutiDock.Mac.UI.AppMenus.Decorate = m => OutsideCloser.Attach(m, DockEdge.Ust); // 1.6.6: üst çubuk menüleri yayla açılır, dışarı tıklama/Esc ile kapanır
-            if (settings.MacDock) StartMac();
-            else StartClassicMenuBar();
-            BuildStrips();
-            if (_mac == null)
-            {
-                if (settings.RemoveWindowsTaskbar) TaskbarRemover.SetEnabled(true);
-                else if (settings.AutoHideWindowsTaskbar) AppBar.SetTaskbarAutoHide(true);
-            }
-            CreateTray();
-            // 1.6.17: Lively duvar kağıtları kaybolursa pencere açmadan geri yükle (tam ekran oyunda asla).
-            _wallpaperGuard = new WallpaperGuard(Dispatcher); _wallpaperGuard.Start();
-            KutiDock.Mac.UI.DockWindow.DisplayOn += () => _wallpaperGuard.Wake("ekran açıldı");
-            // 1.6.14: aramadaki Everything anahtarı açıksa Everything dock'la birlikte arka planda (penceresiz) başlar;
-            // açılışı yavaşlatmasın diye 8 sn sonra. Anahtar kapalıysa başlatılmaz.
-            if (EverythingPolicy.StartWithDock(settings.SearchWithEverything))
-                _ = System.Threading.Tasks.Task.Delay(8000).ContinueWith(_ => Dispatcher.BeginInvoke(new Action(async () =>
-                {
-                    if (settings.SearchWithEverything) await KutiDock.Tiles.EverythingLauncher.EnsureRunning(waitForDb: false);
-                })));
-        }
+	private WallpaperGuard _wallpaperGuard;
 
-        /// <summary>Mac dock (Gravitone): akrilik plaka, dalga büyütme, Genie, menü çubuğu, yığınlar, Geri Dönüşüm Kutusu, bekçi.</summary>
-        void StartMac()
-        {
-            try
-            {
-                KutiDock.Mac.Core.Theme.Refresh();
-                _macConfig = KutiDock.Mac.Core.DockConfig.LoadOrCreate();
-                // Windows ile başlat kaydı varsa Mac dock ayarı da onu göstersin (ayar değişince kayıt silinmesin)
-                if (KutiDock.Mac.Core.AutoStart.IsEnabled && !_macConfig.Settings.StartWithWindows) { _macConfig.Settings.StartWithWindows = true; _macConfig.Save(); }
-                KutiDock.Mac.Core.Loc.Init(_macConfig.Settings.Language);
-                KutiDock.Mac.UI.DockWindow.WindowPreviewRequested = (wins, icon, anchor, edge) =>
-                    WindowPreview.Open(wins, wins, icon ?? ShellIcons.Generic, anchor, edge switch
-                    {
-                        KutiDock.Mac.Core.DockEdge.Left => DockEdge.Sol, KutiDock.Mac.Core.DockEdge.Right => DockEdge.Sag, _ => DockEdge.Alt,
-                    });
-                KutiDock.Mac.UI.DockWindow.WindowPreviewDismissed = WindowPreview.CloseCurrent;
-                KutiDock.Mac.UI.DockWindow.KutiSettingsRequested = OpenSettings;
-                // Birleşik alt şerit: Mac dock widget şeritlerine yer bırakır ve onları kendi monitöründe yerleştirir
-                KutiDock.Mac.UI.DockWindow.SideRequest = scale => (_dock?.NaturalPx(scale) ?? 0, _dockRight?.NaturalPx(scale) ?? 0);
-                KutiDock.Mac.UI.DockWindow.SidesPlaced = (bounds, l, r, mid, bottom, scale) =>
-                {
-                    _dock?.PlaceAt(bounds.Left, bounds.Right, l, mid, bottom, scale);
-                    _dockRight?.PlaceAt(bounds.Left, bounds.Right, r, mid, bottom, scale);
-                };
-                var backdrop = new KutiDock.Mac.UI.BackdropWindow();
-                backdrop.Show();
-                _mac = new KutiDock.Mac.UI.DockWindow(_macConfig, backdrop);
-                _mac.Show();
-            }
-            catch (Exception ex) { Log(ex); _mac = null; }
-        }
+	private DockWindow _dock;
 
-        /// <summary>
-        /// Kuti widget şeridi. Mac dock açıkken uygulamalar Mac dock'ta olduğundan "apps" çıkar; menü çubuğu açıksa gizli
-        /// simgeler (tray) de çıkar (menü çubuğu tepsiyi gösterir). Altta: "apps"tan öncekiler sol köşede, sonrakiler sağ köşede.
-        /// </summary>
-        void BuildStrips()
-        {
-            _dock?.Close(); _dockRight?.Close(); _dock = _dockRight = null;
-            var s = _services.Settings;
-            if (_mac == null)
-            {
-                // Klasik dock (1.5 düzeni). Menü çubuğu tepsiyi gösterdiği için "Gizli simgeler" widget'ı o varken çıkar.
-                var only = _classicBar != null ? s.Widgets.Where(id => id != "tray").ToList() : null;
-                _dock = only == null ? new DockWindow(_services, OpenSettings, ExitApp, Notify) : new DockWindow(_services, OpenSettings, ExitApp, Notify, only, StripAnchor.Kenar);
-                _dock.Show();
-                return;
-            }
-            bool menuBar = _macConfig.Settings.MenuBar;
-            bool Keep(string id) => id != "apps" && !(menuBar && id == "tray");
-            if (s.Edge == DockEdge.Alt && _macConfig.Settings.Edge == KutiDock.Mac.Core.DockEdge.Bottom)
-            {
-                int split = s.Widgets.IndexOf("apps");
-                var left = split < 0 ? new List<string>() : s.Widgets.Take(split).Where(Keep).ToList();
-                var right = (split < 0 ? s.Widgets : s.Widgets.Skip(split + 1)).Where(Keep).ToList();
-                if (left.Count > 0) { _dock = new DockWindow(_services, OpenSettings, ExitApp, Notify, left, StripAnchor.SolAlt); _dock.Show(); }
-                if (right.Count > 0) { _dockRight = new DockWindow(_services, OpenSettings, ExitApp, Notify, right, StripAnchor.SagAlt); _dockRight.Show(); }
-                foreach (var d in new[] { _dock, _dockRight }) if (d != null) d.NaturalChanged = () => _mac?.RequestPlace();
-                // Şeritler ölçüldükten sonra Mac dock yerleşimi (ve şeritlerin yeri) tazelenir
-                Dispatcher.BeginInvoke(new Action(() => _mac?.RequestPlace()), System.Windows.Threading.DispatcherPriority.Loaded);
-            }
-            else
-            {
-                _dock = new DockWindow(_services, OpenSettings, ExitApp, Notify, s.Widgets.Where(Keep).ToList(), StripAnchor.Kenar);
-                _dock.Show();
-            }
-        }
+	private DockWindow _dockRight;
 
-        /// <summary>Klasik modda menü çubuğu: Mac dock ayarlarındaki "Menü çubuğu" açıksa (varsayılan açık).</summary>
-        void StartClassicMenuBar()
-        {
-            if (_mac != null || _classicBar != null) return;
-            try
-            {
-                KutiDock.Mac.Core.Theme.Refresh();
-                _macConfig ??= KutiDock.Mac.Core.DockConfig.LoadOrCreate();
-                KutiDock.Mac.Core.Loc.Init(_macConfig.Settings.Language);
-                if (!_macConfig.Settings.MenuBar) return;
-                _classicBar = new KutiDock.Mac.UI.MenuBars(_ => null, _macConfig.Settings.MenuBarOnAllDisplays);
-                if (_barEvents) return;
-                _barEvents = true;
-                // Mac dock'un yaptığı gibi: ekran değişimi, uyku/kilit dönüşü, saat ve tema değişimi
-                Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(new Action(() => _classicBar?.Sync()));
-                Microsoft.Win32.SystemEvents.PowerModeChanged += (_, ev) => { if (ev.Mode == Microsoft.Win32.PowerModes.Resume) Dispatcher.BeginInvoke(new Action(() => _classicBar?.Refresh())); };
-                Microsoft.Win32.SystemEvents.SessionSwitch += (_, ev) => Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    if (ev.Reason is Microsoft.Win32.SessionSwitchReason.SessionLock) _classicBar?.SetPaused(true);
-                    else if (ev.Reason is Microsoft.Win32.SessionSwitchReason.SessionUnlock or Microsoft.Win32.SessionSwitchReason.ConsoleConnect) { _classicBar?.SetPaused(false); _classicBar?.Refresh(); }
-                }));
-                Microsoft.Win32.SystemEvents.TimeChanged += (_, _) => Dispatcher.BeginInvoke(new Action(() => _classicBar?.UpdateClock()));
-                Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, _) => Dispatcher.BeginInvoke(new Action(() => { KutiDock.Mac.Core.Theme.Refresh(); _classicBar?.ApplyTheme(); }));
-            }
-            catch (Exception ex) { Log(ex); _classicBar = null; }
-        }
+	private KutiDock.Mac.UI.DockWindow _mac;
 
-        void StopClassicMenuBar()
-        {
-            try { _classicBar?.Dispose(); } catch (Exception ex) { Log(ex); }
-            _classicBar = null;
-        }
+	private DockConfig _macConfig;
 
-        static void WaitForExplorer()
-        {
-            var deadline = DateTime.UtcNow.AddSeconds(45);
-            while (KutiDock.Mac.Core.TaskbarState.FindExplorerTray() == IntPtr.Zero && DateTime.UtcNow < deadline) Thread.Sleep(200);
-            Thread.Sleep(500);
-        }
+	private MenuBars _classicBar;
 
-        void CreateTray()
-        {
-            System.Drawing.Icon icon;
-            try
-            {
-                var s = GetResourceStream(new Uri("pack://application:,,,/KutiDock;component/Assets/app.ico")).Stream;
-                icon = new System.Drawing.Icon(s);
-            }
-            catch (Exception) { icon = System.Drawing.SystemIcons.Application; }
-            _tray = new Forms.NotifyIcon { Icon = icon, Text = "Kuti Dock", Visible = true };
-            var menu = new Forms.ContextMenuStrip();
-            menu.Items.Add("Ayarlar…", null, (_, _) => OpenSettings());
-            menu.Items.Add("Widget şeridini gizle / göster", null, (_, _) => { _dock?.ToggleUserHidden(); _dockRight?.ToggleUserHidden(); });
-            menu.Items.Add("Ayar klasörünü aç", null, (_, _) => { Directory.CreateDirectory(Services.DataDir); System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Services.DataDir) { UseShellExecute = true }); });
-            menu.Items.Add(new Forms.ToolStripSeparator());
-            menu.Items.Add("Çıkış", null, (_, _) => ExitApp());
-            _tray.ContextMenuStrip = menu;
-            _tray.MouseClick += (_, ev) => { if (ev.Button == Forms.MouseButtons.Left) OpenSettings(); };
-        }
+	private bool _barEvents;
 
-        void Notify(string title, string body)
-        {
-            try { _tray?.ShowBalloonTip(6000, title, string.IsNullOrEmpty(body) ? " " : body, Forms.ToolTipIcon.None); } catch (Exception) { }
-        }
+	private NotifyIcon _tray;
 
-        void OpenSettings()
-        {
-            if (_settingsWindow != null) { _settingsWindow.Activate(); return; }
-            _settingsWindow = new SettingsWindow(_services.Settings, Apply, _services.Cursor, () => OpenMacSettings(), _services.Balances);
-            _settingsWindow.Closed += (_, _) => _settingsWindow = null;
-            _settingsWindow.Show();
-            _settingsWindow.Activate();
-        }
+	private SettingsWindow _settingsWindow;
 
-        void Apply(Settings s)
-        {
-            bool hideChanged = s.AutoHideWindowsTaskbar != _services.Settings.AutoHideWindowsTaskbar
-                || s.RemoveWindowsTaskbar != _services.Settings.RemoveWindowsTaskbar;
-            bool macChanged = s.MacDock != _services.Settings.MacDock;
-            try { s.Save(SettingsPath); } catch (Exception ex) { Log(ex); }
-            _services.Settings = s;
-            _services.InvalidateData();
-            if (macChanged)
-            {
-                if (s.MacDock) { TaskbarRemover.SetEnabled(false); AppBar.SetTaskbarAutoHide(false); StopClassicMenuBar(); StartMac(); }
-                else { StopMac(); hideChanged = true; StartClassicMenuBar(); }
-            }
-            if (hideChanged && _mac == null)
-            {
-                TaskbarRemover.SetEnabled(false);
-                AppBar.SetTaskbarAutoHide(false);
-                if (s.RemoveWindowsTaskbar) TaskbarRemover.SetEnabled(true);
-                else if (s.AutoHideWindowsTaskbar) AppBar.SetTaskbarAutoHide(true);
-            }
-            BuildStrips();
-        }
+	private GlobalHotkeyHost _paletteHotkey;
 
-        void StopMac()
-        {
-            if (_mac == null) return;
-            try { _mac.ReleaseShell(); _mac.Close(); } catch (Exception ex) { Log(ex); }
-            _mac = null;
-        }
 
-        /// <summary>Kuti ayarlarından Mac dock ayarlarını (büyütme, Genie, menü çubuğu, ekran…) açar.</summary>
-        void OpenMacSettings() { if (_mac != null) _mac.OpenSettings(); }
+	private static string SettingsPath => Path.Combine(Services.DataDir, "ayarlar.json");
 
-        void ExitApp()
-        {
-            try { _services?.Dispose(); } catch (Exception) { }
-            AppBar.RestoreTaskbar();
-            TaskbarRemover.SetEnabled(false);
-            StopMac();
-            StopClassicMenuBar();
-            if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
-            _dock?.Close(); _dockRight?.Close();
-            Shutdown();
-        }
+	protected override void OnStartup(StartupEventArgs e)
+	{
+		base.OnStartup(e);
+		if (e.Args.Length != 0 && e.Args[0] == "--gorev-cubugu-bekci")
+		{
+			Shutdown(TaskbarRemover.RunGuard(e.Args));
+			return;
+		}
+		if (e.Args.Length != 0 && e.Args[0] == "--yonetici-optimizasyon")
+		{
+			Shutdown(Optimizer.RunAdmin(e.Args));
+			return;
+		}
+		switch (e.Args.FirstOrDefault())
+		{
+		case "--guard-spawn":
+			Shutdown(Guard.RunSpawner(e.Args));
+			return;
+		case "--guard":
+			Shutdown(Guard.RunGuard(e.Args));
+			return;
+		case "--ses-tani":
+			SesTani();
+			Shutdown(0);
+			return;
+		case "--everything-tani":
+			EverythingTani(e.Args);
+			return;
+		case "--sabitleme-testi":
+			Shutdown(PinSelfTest.Run(e.Args));
+			return;
+		case "--pencere-secici-testi":
+			Shutdown(PickerSelfTest.Run(e.Args));
+			return;
+		case "--tam-ekran-testi":
+			Shutdown(V170SelfTest.Fullscreen());
+			return;
+		case "--arama-testi":
+			if (V180SelfTest.IsJsonSearchTest(e.Args))
+			{
+				V180SelfTest.RunSearchJsonAsync(e.Args).ContinueWith(delegate(Task<int> t)
+				{
+					base.Dispatcher.Invoke(delegate
+					{
+						Shutdown((!t.IsCompletedSuccessfully) ? 1 : t.Result);
+					});
+				});
+				return;
+			}
+			V170SelfTest.Search(e.Args).ContinueWith(delegate
+			{
+				base.Dispatcher.Invoke(delegate
+				{
+					Shutdown(0);
+				});
+			});
+			return;
+		case "--ekran-goruntusu-180":
+			V180SelfTest.RunScreenshotsAsync(e.Args).ContinueWith(delegate(Task<int> t)
+			{
+				base.Dispatcher.Invoke(delegate
+				{
+					Shutdown((!t.IsCompletedSuccessfully) ? 1 : t.Result);
+				});
+			});
+			return;
+		case "--menu-testi":
+			V170SelfTest.Menu().ContinueWith(delegate
+			{
+				base.Dispatcher.Invoke(delegate
+				{
+					Shutdown(0);
+				});
+			});
+			return;
+		case "--restore-taskbar":
+			TaskbarState.Restore(null, force: true);
+			Shutdown(0);
+			return;
+		case "--restore-taskbar-if-orphaned":
+			TaskbarState.RestoreIfOrphaned();
+			Shutdown(0);
+			return;
+		}
+		_single = new Mutex(initiallyOwned: true, "KutiDock.TekKopya", out var createdNew);
+		if (!createdNew)
+		{
+			Shutdown();
+			return;
+		}
+		base.DispatcherUnhandledException += delegate(object _, DispatcherUnhandledExceptionEventArgs e2)
+		{
+			Log(e2.Exception);
+			e2.Handled = true;
+			if (RenderRestartPolicy.IsRenderFailure(e2.Exception))
+			{
+				TrySelfRestart();
+			}
+		};
+		GenieRenderer.DeviceLost = (Action)Delegate.Combine(GenieRenderer.DeviceLost, (Action)delegate
+		{
+			Dispatcher dispatcher = System.Windows.Application.Current?.Dispatcher;
+			if (dispatcher == null)
+			{
+				TrySelfRestart();
+			}
+			else if (dispatcher.CheckAccess())
+			{
+				TrySelfRestart();
+			}
+			else
+			{
+				dispatcher.BeginInvoke(new Action(TrySelfRestart));
+			}
+		});
+		AppDomain.CurrentDomain.UnhandledException += delegate(object _, UnhandledExceptionEventArgs e2)
+		{
+			Log(e2.ExceptionObject as Exception);
+			if (Volatile.Read(in _selfRestart) != 2)
+			{
+				AppBar.RestoreTaskbar();
+				TaskbarRemover.SetEnabled(on: false);
+				try
+				{
+					LaunchGenie.RevealAll();
+				}
+				catch (Exception)
+				{
+				}
+				TaskbarState.Restore(Environment.ProcessId);
+			}
+		};
+		AppDomain.CurrentDomain.ProcessExit += delegate
+		{
+			if (Volatile.Read(in _selfRestart) != 2)
+			{
+				TaskbarState.Restore(Environment.ProcessId);
+			}
+		};
+		if (e.Args.Contains("--autostart"))
+		{
+			WaitForExplorer();
+		}
+		try
+		{
+			DataMigration.Run(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "KutayDock"), Services.DataDir);
+		}
+		catch (Exception)
+		{
+		}
+		TaskbarRemover.RestoreOrphaned();
+		AppBar.ShowAllTaskbars();
+		Settings settings = Settings.Load(SettingsPath);
+		if (!File.Exists(SettingsPath))
+		{
+			try
+			{
+				settings.Save(SettingsPath);
+			}
+			catch (Exception)
+			{
+			}
+		}
+		CoreAudio.Error = delegate(string w, Exception innerException)
+		{
+			Log(new Exception("Ses: " + w, innerException));
+		};
+		_services = new Services(settings);
+		AppMenus.Decorate = delegate(ContextMenu m)
+		{
+			OutsideCloser.Attach(m, KutiDock.Core.DockEdge.Ust);
+		};
+		if (settings.MacDock)
+		{
+			StartMac();
+		}
+		else
+		{
+			StartClassicMenuBar();
+		}
+		BuildStrips();
+		_paletteHotkey = new GlobalHotkeyHost(settings.CommandPaletteHotkey);
+		_paletteHotkey.Pressed += delegate
+		{
+			CommandPaletteWindow.Toggle(_services);
+		};
+		if (_mac == null)
+		{
+			if (settings.RemoveWindowsTaskbar)
+			{
+				TaskbarRemover.SetEnabled(on: true);
+			}
+			else if (settings.AutoHideWindowsTaskbar)
+			{
+				AppBar.SetTaskbarAutoHide(on: true);
+			}
+		}
+		CreateTray();
+		_wallpaperGuard = new WallpaperGuard(base.Dispatcher);
+		_wallpaperGuard.Start();
+		KutiDock.Mac.UI.DockWindow.DisplayOn += delegate
+		{
+			_wallpaperGuard.Wake("ekran açıldı");
+		};
+		if (!EverythingPolicy.StartWithDock(settings.SearchWithEverything))
+		{
+			return;
+		}
+		Task.Delay(8000).ContinueWith((Task _) => base.Dispatcher.BeginInvoke((Action)async delegate
+		{
+			if (settings.SearchWithEverything)
+			{
+				await EverythingLauncher.EnsureRunning(waitForDb: false);
+			}
+		}));
+	}
 
-        protected override void OnExit(ExitEventArgs e)
-        {
-            try { _mac?.ReleaseShell(); } catch (Exception) { } // Mac dock menüsünden "Çık" da buraya gelir
-            StopClassicMenuBar(); // ayrılan üst şerit ve tepsi geri verilir
-            if (_tray != null) { _tray.Visible = false; _tray.Dispose(); _tray = null; }
-            if (Volatile.Read(ref _selfRestart) != 2)
-            {
-                AppBar.RestoreTaskbar();
-                TaskbarRemover.SetEnabled(false);
-            }
-            base.OnExit(e);
-        }
+	private void StartMac()
+	{
+		try
+		{
+			KutiDock.Mac.Core.Theme.Refresh();
+			_macConfig = DockConfig.LoadOrCreate();
+			if (AutoStart.IsEnabled && !_macConfig.Settings.StartWithWindows)
+			{
+				_macConfig.Settings.StartWithWindows = true;
+				_macConfig.Save();
+			}
+			Loc.Init(_macConfig.Settings.Language);
+			KutiDock.Mac.UI.DockWindow.WindowPreviewRequested = delegate(IReadOnlyList<nint> wins, ImageSource? icon, FrameworkElement anchor, KutiDock.Mac.Core.DockEdge edge)
+			{
+				ImageSource icon2 = icon ?? ShellIcons.Generic;
+				WindowPreview.Open(wins, wins, icon2, anchor, edge switch
+				{
+					KutiDock.Mac.Core.DockEdge.Left => KutiDock.Core.DockEdge.Sol, 
+					KutiDock.Mac.Core.DockEdge.Right => KutiDock.Core.DockEdge.Sag, 
+					_ => KutiDock.Core.DockEdge.Alt, 
+				});
+			};
+			KutiDock.Mac.UI.DockWindow.WindowPreviewDismissed = WindowPreview.CloseCurrent;
+			KutiDock.Mac.UI.DockWindow.KutiSettingsRequested = OpenSettings;
+			KutiDock.Mac.UI.DockWindow.SideRequest = (double scale) => (Left: _dock?.NaturalPx(scale) ?? 0.0, Right: _dockRight?.NaturalPx(scale) ?? 0.0);
+			KutiDock.Mac.UI.DockWindow.SidesPlaced = delegate(RECT bounds, double l, double r, double mid, double bottom, double scale)
+			{
+				_dock?.PlaceAt(bounds.Left, bounds.Right, l, mid, bottom, scale);
+				_dockRight?.PlaceAt(bounds.Left, bounds.Right, r, mid, bottom, scale);
+			};
+			BackdropWindow backdropWindow = new BackdropWindow();
+			backdropWindow.Show();
+			_mac = new KutiDock.Mac.UI.DockWindow(_macConfig, backdropWindow);
+			_mac.Show();
+		}
+		catch (Exception ex)
+		{
+			Log(ex);
+			_mac = null;
+		}
+	}
 
-        /// <summary>
-        /// 1.6.19: çizim motoru çökünce (WPF UCEERR_RENDERTHREADFAILURE veya DXGI aygıt kaybı) aynı exe
-        /// --autostart ile bir kez daha açılır, mutex ve görev çubuğu bekçisi yeni sürece devredilir.
-        /// En fazla 2 dakikada bir ve saatte üç kez (kayıt %APPDATA%\KutiDock\cizim-yeniden.json).
-        /// </summary>
-        static void TrySelfRestart()
-        {
-            if (Interlocked.CompareExchange(ref _selfRestart, 1, 0) != 0) return;
-            try
-            {
-                Directory.CreateDirectory(Services.DataDir);
-                var file = Path.Combine(Services.DataDir, "cizim-yeniden.json");
-                var times = RenderRestartPolicy.Parse(File.Exists(file) ? File.ReadAllText(file) : null);
-                var now = DateTime.UtcNow;
-                if (!RenderRestartPolicy.ShouldRestart(times, now))
-                {
-                    Interlocked.Exchange(ref _selfRestart, 0);
-                    return;
-                }
-                File.WriteAllText(file, RenderRestartPolicy.Serialize(RenderRestartPolicy.Record(times, now)));
-                LogLine("Çizim motoru çöktü, dock yeniden başlatılıyor");
+	private void BuildStrips()
+	{
+		_dock?.Close();
+		_dockRight?.Close();
+		_dock = (_dockRight = null);
+		Settings settings = _services.Settings;
+		if (_mac == null)
+		{
+			List<string> list = ((_classicBar != null) ? settings.Widgets.Where((string id) => id != "tray").ToList() : null);
+			_dock = ((list == null) ? new DockWindow(_services, OpenSettings, ExitApp, Notify) : new DockWindow(_services, OpenSettings, ExitApp, Notify, list, StripAnchor.Kenar));
+			_dock.Show();
+			return;
+		}
+		bool menuBar = _macConfig.Settings.MenuBar;
+		if (settings.Edge == KutiDock.Core.DockEdge.Alt && _macConfig.Settings.Edge == KutiDock.Mac.Core.DockEdge.Bottom)
+		{
+			int num = settings.Widgets.IndexOf("apps");
+			List<string> list2 = ((num < 0) ? new List<string>() : settings.Widgets.Take(num).Where(Keep).ToList());
+			IEnumerable<string> source;
+			if (num >= 0)
+			{
+				source = settings.Widgets.Skip(num + 1);
+			}
+			else
+			{
+				IEnumerable<string> widgets = settings.Widgets;
+				source = widgets;
+			}
+			List<string> list3 = source.Where(Keep).ToList();
+			if (list2.Count > 0)
+			{
+				_dock = new DockWindow(_services, OpenSettings, ExitApp, Notify, list2, StripAnchor.SolAlt);
+				_dock.Show();
+			}
+			if (list3.Count > 0)
+			{
+				_dockRight = new DockWindow(_services, OpenSettings, ExitApp, Notify, list3, StripAnchor.SagAlt);
+				_dockRight.Show();
+			}
+			DockWindow[] array = new DockWindow[2] { _dock, _dockRight };
+			foreach (DockWindow dockWindow in array)
+			{
+				if (dockWindow != null)
+				{
+					dockWindow.NaturalChanged = delegate
+					{
+						_mac?.RequestPlace();
+					};
+				}
+			}
+			base.Dispatcher.BeginInvoke((Action)delegate
+			{
+				_mac?.RequestPlace();
+			}, DispatcherPriority.Loaded);
+		}
+		else
+		{
+			_dock = new DockWindow(_services, OpenSettings, ExitApp, Notify, settings.Widgets.Where(Keep).ToList(), StripAnchor.Kenar);
+			_dock.Show();
+		}
+		bool Keep(string id)
+		{
+			if (id != "apps")
+			{
+				if (menuBar)
+				{
+					return !(id == "tray");
+				}
+				return true;
+			}
+			return false;
+		}
+	}
 
-                var exe = Environment.ProcessPath;
-                if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
-                {
-                    Interlocked.Exchange(ref _selfRestart, 0);
-                    return;
-                }
-                try { _single?.ReleaseMutex(); } catch (Exception) { }
-                try { _single?.Dispose(); } catch (Exception) { }
-                _single = null;
+	private void StartClassicMenuBar()
+	{
+		if (_mac != null || _classicBar != null)
+		{
+			return;
+		}
+		try
+		{
+			KutiDock.Mac.Core.Theme.Refresh();
+			if (_macConfig == null)
+			{
+				_macConfig = DockConfig.LoadOrCreate();
+			}
+			Loc.Init(_macConfig.Settings.Language);
+			if (!_macConfig.Settings.MenuBar)
+			{
+				return;
+			}
+			_classicBar = new MenuBars((nint _) => (string?)null, _macConfig.Settings.MenuBarOnAllDisplays);
+			if (_barEvents)
+			{
+				return;
+			}
+			_barEvents = true;
+			SystemEvents.DisplaySettingsChanged += delegate
+			{
+				base.Dispatcher.BeginInvoke((Action)delegate
+				{
+					_classicBar?.Sync();
+				});
+			};
+			SystemEvents.PowerModeChanged += delegate(object _, PowerModeChangedEventArgs ev)
+			{
+				if (ev.Mode == PowerModes.Resume)
+				{
+					base.Dispatcher.BeginInvoke((Action)delegate
+					{
+						_classicBar?.Refresh();
+					});
+				}
+			};
+			SystemEvents.SessionSwitch += delegate(object _, SessionSwitchEventArgs ev)
+			{
+				base.Dispatcher.BeginInvoke((Action)delegate
+				{
+					if (ev.Reason == SessionSwitchReason.SessionLock)
+					{
+						_classicBar?.SetPaused(paused: true);
+					}
+					else
+					{
+						SessionSwitchReason reason = ev.Reason;
+						if ((reason == SessionSwitchReason.ConsoleConnect || reason == SessionSwitchReason.SessionUnlock) ? true : false)
+						{
+							_classicBar?.SetPaused(paused: false);
+							_classicBar?.Refresh();
+						}
+					}
+				});
+			};
+			SystemEvents.TimeChanged += delegate
+			{
+				base.Dispatcher.BeginInvoke((Action)delegate
+				{
+					_classicBar?.UpdateClock();
+				});
+			};
+			SystemEvents.UserPreferenceChanged += delegate
+			{
+				base.Dispatcher.BeginInvoke((Action)delegate
+				{
+					KutiDock.Mac.Core.Theme.Refresh();
+					_classicBar?.ApplyTheme();
+				});
+			};
+		}
+		catch (Exception ex)
+		{
+			Log(ex);
+			_classicBar = null;
+		}
+	}
 
-                var psi = new ProcessStartInfo(exe) { UseShellExecute = false };
-                psi.ArgumentList.Add(KutiDock.Mac.Core.AutoStart.AutoStartArg);
-                var child = Process.Start(psi);
-                if (child == null)
-                {
-                    Interlocked.Exchange(ref _selfRestart, 0);
-                    return;
-                }
-                TaskbarRemover.TransferOwner(child.Id);
-                KutiDock.Mac.Core.TaskbarState.TransferOwner(child.Id);
-                Interlocked.Exchange(ref _selfRestart, 2);
-                Current.Shutdown();
-            }
-            catch (Exception ex)
-            {
-                Log(ex);
-                Interlocked.Exchange(ref _selfRestart, 0);
-            }
-        }
+	private void StopClassicMenuBar()
+	{
+		try
+		{
+			_classicBar?.Dispose();
+		}
+		catch (Exception ex)
+		{
+			Log(ex);
+		}
+		_classicBar = null;
+	}
 
-        static void LogLine(string line)
-        {
-            try
-            {
-                Directory.CreateDirectory(Services.DataDir);
-                KutiDock.Core.RotatingLog.Append(Path.Combine(Services.DataDir, "hata.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}\n");
-            }
-            catch (Exception) { }
-        }
+	private static void WaitForExplorer()
+	{
+		DateTime dateTime = DateTime.UtcNow.AddSeconds(45.0);
+		while (TaskbarState.FindExplorerTray() == IntPtr.Zero && DateTime.UtcNow < dateTime)
+		{
+			Thread.Sleep(200);
+		}
+		Thread.Sleep(500);
+	}
 
-        /// <summary>
-        /// 1.6.14: dock'un gerçek Everything yolu, pencere açmadan: "ac" (anahtar açık: başlat + veritabanı + IPC arama),
-        /// "kapat" (anahtar kapalı: yalnızca dock'un başlattığını kapat). Sonuç %TEMP%\kutidock-everything-tani.txt.
-        /// </summary>
-        async void EverythingTani(string[] args)
-        {
-            var sb = new System.Text.StringBuilder();
-            string mode = args.Length > 1 ? args[1] : "ac", q = args.Length > 2 ? args[2] : "kutay";
-            try
-            {
-                if (mode == "kapat") { KutiDock.Tiles.EverythingLauncher.StopIfStartedByDock(); sb.AppendLine("kapat: istendi"); }
-                else
-                {
-                    sb.AppendLine("calisiyordu: " + KutiDock.Tiles.EverythingClient.Running);
-                    var t = System.Diagnostics.Stopwatch.StartNew();
-                    bool ok = await KutiDock.Tiles.EverythingLauncher.EnsureRunning();
-                    sb.AppendLine($"hazir: {ok} ({t.ElapsedMilliseconds} ms), db: {KutiDock.Tiles.EverythingLauncher.DbLoaded()}, pencere acik: {KutiDock.Tiles.EverythingLauncher.MainWindowVisible()}");
-                    using var c = new KutiDock.Tiles.EverythingClient();
-                    var roots = KutiDock.Tiles.WindowsSearch.UserRoots();
-                    var hits = await c.Search(WinSearch.EverythingQuery(q, roots), 40);
-                    var files = hits?.Where(h => WinSearch.AllowedFile(h.FullPath, roots)).Take(8).ToList();
-                    sb.AppendLine($"arama '{q}': {(hits == null ? "yanit yok" : hits.Count + " sonuc, gosterilecek " + files.Count)}");
-                }
-            }
-            catch (Exception ex) { sb.AppendLine("HATA: " + ex.GetType().Name + " " + ex.Message); }
-            try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "kutidock-everything-tani.txt"), sb.ToString()); } catch (Exception) { }
-            Shutdown(0);
-        }
+	private void CreateTray()
+	{
+		Icon icon;
+		try
+		{
+			icon = new Icon(System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/KutiDock;component/Assets/app.ico")).Stream);
+		}
+		catch (Exception)
+		{
+			icon = SystemIcons.Application;
+		}
+		_tray = new NotifyIcon
+		{
+			Icon = icon,
+			Text = "Kuti Dock",
+			Visible = true
+		};
+		ContextMenuStrip contextMenuStrip = new ContextMenuStrip();
+		contextMenuStrip.Items.Add("Ayarlar…", null, delegate
+		{
+			OpenSettings();
+		});
+		contextMenuStrip.Items.Add("Widget şeridini gizle / göster", null, delegate
+		{
+			_dock?.ToggleUserHidden();
+			_dockRight?.ToggleUserHidden();
+		});
+		contextMenuStrip.Items.Add("Ayar klasörünü aç", null, delegate
+		{
+			Directory.CreateDirectory(Services.DataDir);
+			Process.Start(new ProcessStartInfo(Services.DataDir)
+			{
+				UseShellExecute = true
+			});
+		});
+		contextMenuStrip.Items.Add(new ToolStripSeparator());
+		contextMenuStrip.Items.Add("Çıkış", null, delegate
+		{
+			ExitApp();
+		});
+		_tray.ContextMenuStrip = contextMenuStrip;
+		_tray.MouseClick += delegate(object? _, MouseEventArgs ev)
+		{
+			if (ev.Button == MouseButtons.Left)
+			{
+				OpenSettings();
+			}
+		};
+	}
 
-        static void SesTani()
-        {
-            var sb = new System.Text.StringBuilder();
-            CoreAudio.Error = (w, ex) => sb.AppendLine($"{w} HATA: {ex.GetType().Name} {ex.Message}");
-            var a = new CoreAudio();
-            sb.AppendLine("apartment: " + Thread.CurrentThread.GetApartmentState());
-            var l = a.Outputs(); sb.AppendLine("aygit: " + l.Count + ", varsayilan: " + l.Count(d => d.IsDefault));
-            var r = a.Read(); sb.AppendLine("okuma: " + (r == null ? "yok" : $"{r.Value.level:0.00} sessiz={r.Value.muted}"));
-            try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "kutidock-ses-tani.txt"), sb.ToString()); } catch (Exception) { }
-        }
+	private void Notify(string title, string body)
+	{
+		try
+		{
+			_tray?.ShowBalloonTip(6000, title, string.IsNullOrEmpty(body) ? " " : body, ToolTipIcon.None);
+		}
+		catch (Exception)
+		{
+		}
+	}
 
-        static void Log(Exception ex)
-        {
-            if (ex == null) return;
-            try
-            {
-                Directory.CreateDirectory(Services.DataDir);
-                KutiDock.Core.RotatingLog.Append(Path.Combine(Services.DataDir, "hata.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {ex}\n\n");
-            }
-            catch (Exception) { }
-        }
-    }
+	private void OpenSettings()
+	{
+		if (_settingsWindow != null)
+		{
+			_settingsWindow.Activate();
+			return;
+		}
+		_settingsWindow = new SettingsWindow(_services.Settings, Apply, _services.Cursor, delegate
+		{
+			OpenMacSettings();
+		}, _services.Balances, _paletteHotkey?.LastError);
+		_settingsWindow.Closed += delegate
+		{
+			_settingsWindow = null;
+		};
+		_settingsWindow.Show();
+		_settingsWindow.Activate();
+	}
+
+	private void Apply(Settings s)
+	{
+		bool flag = s.AutoHideWindowsTaskbar != _services.Settings.AutoHideWindowsTaskbar || s.RemoveWindowsTaskbar != _services.Settings.RemoveWindowsTaskbar;
+		bool flag2 = s.MacDock != _services.Settings.MacDock;
+		bool flag3 = CommandPalette.NormalizeHotkey(s.CommandPaletteHotkey) != CommandPalette.NormalizeHotkey(_services.Settings.CommandPaletteHotkey);
+		try
+		{
+			s.Save(SettingsPath);
+		}
+		catch (Exception ex)
+		{
+			Log(ex);
+		}
+		_services.Settings = s;
+		_services.InvalidateData();
+		if (flag3)
+		{
+			_paletteHotkey?.Register(s.CommandPaletteHotkey);
+		}
+		if (flag2)
+		{
+			if (s.MacDock)
+			{
+				TaskbarRemover.SetEnabled(on: false);
+				AppBar.SetTaskbarAutoHide(on: false);
+				StopClassicMenuBar();
+				StartMac();
+			}
+			else
+			{
+				StopMac();
+				flag = true;
+				StartClassicMenuBar();
+			}
+		}
+		if (flag && _mac == null)
+		{
+			TaskbarRemover.SetEnabled(on: false);
+			AppBar.SetTaskbarAutoHide(on: false);
+			if (s.RemoveWindowsTaskbar)
+			{
+				TaskbarRemover.SetEnabled(on: true);
+			}
+			else if (s.AutoHideWindowsTaskbar)
+			{
+				AppBar.SetTaskbarAutoHide(on: true);
+			}
+		}
+		BuildStrips();
+	}
+
+	private void StopMac()
+	{
+		if (_mac != null)
+		{
+			try
+			{
+				_mac.ReleaseShell();
+				_mac.Close();
+			}
+			catch (Exception ex)
+			{
+				Log(ex);
+			}
+			_mac = null;
+		}
+	}
+
+	private void OpenMacSettings()
+	{
+		if (_mac != null)
+		{
+			_mac.OpenSettings();
+		}
+	}
+
+	private void ExitApp()
+	{
+		try
+		{
+			_paletteHotkey?.Dispose();
+		}
+		catch (Exception)
+		{
+		}
+		try
+		{
+			_services?.Dispose();
+		}
+		catch (Exception)
+		{
+		}
+		AppBar.RestoreTaskbar();
+		TaskbarRemover.SetEnabled(on: false);
+		StopMac();
+		StopClassicMenuBar();
+		if (_tray != null)
+		{
+			_tray.Visible = false;
+			_tray.Dispose();
+		}
+		_dock?.Close();
+		_dockRight?.Close();
+		Shutdown();
+	}
+
+	protected override void OnExit(ExitEventArgs e)
+	{
+		try
+		{
+			_paletteHotkey?.Dispose();
+			_paletteHotkey = null;
+		}
+		catch (Exception)
+		{
+		}
+		try
+		{
+			_mac?.ReleaseShell();
+		}
+		catch (Exception)
+		{
+		}
+		StopClassicMenuBar();
+		if (_tray != null)
+		{
+			_tray.Visible = false;
+			_tray.Dispose();
+			_tray = null;
+		}
+		if (Volatile.Read(in _selfRestart) != 2)
+		{
+			AppBar.RestoreTaskbar();
+			TaskbarRemover.SetEnabled(on: false);
+		}
+		base.OnExit(e);
+	}
+
+	private static void TrySelfRestart()
+	{
+		if (Interlocked.CompareExchange(ref _selfRestart, 1, 0) != 0)
+		{
+			return;
+		}
+		try
+		{
+			Directory.CreateDirectory(Services.DataDir);
+			string path = Path.Combine(Services.DataDir, "cizim-yeniden.json");
+			IReadOnlyList<DateTime> previous = RenderRestartPolicy.Parse(File.Exists(path) ? File.ReadAllText(path) : null);
+			DateTime utcNow = DateTime.UtcNow;
+			if (!RenderRestartPolicy.ShouldRestart(previous, utcNow))
+			{
+				Interlocked.Exchange(ref _selfRestart, 0);
+				return;
+			}
+			File.WriteAllText(path, RenderRestartPolicy.Serialize(RenderRestartPolicy.Record(previous, utcNow)));
+			LogLine("Çizim motoru çöktü, dock yeniden başlatılıyor");
+			string processPath = Environment.ProcessPath;
+			if (string.IsNullOrEmpty(processPath) || !File.Exists(processPath))
+			{
+				Interlocked.Exchange(ref _selfRestart, 0);
+				return;
+			}
+			try
+			{
+				_single?.ReleaseMutex();
+			}
+			catch (Exception)
+			{
+			}
+			try
+			{
+				_single?.Dispose();
+			}
+			catch (Exception)
+			{
+			}
+			_single = null;
+			Process process = Process.Start(new ProcessStartInfo(processPath)
+			{
+				UseShellExecute = false,
+				ArgumentList = { "--autostart" }
+			});
+			if (process == null)
+			{
+				Interlocked.Exchange(ref _selfRestart, 0);
+				return;
+			}
+			TaskbarRemover.TransferOwner(process.Id);
+			TaskbarState.TransferOwner(process.Id);
+			Interlocked.Exchange(ref _selfRestart, 2);
+			System.Windows.Application.Current.Shutdown();
+		}
+		catch (Exception ex3)
+		{
+			Log(ex3);
+			Interlocked.Exchange(ref _selfRestart, 0);
+		}
+	}
+
+	private static void LogLine(string line)
+	{
+		try
+		{
+			Directory.CreateDirectory(Services.DataDir);
+			RotatingLog.Append(Path.Combine(Services.DataDir, "hata.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}\n", 1048576L);
+		}
+		catch (Exception)
+		{
+		}
+	}
+
+	private async void EverythingTani(string[] args)
+	{
+		StringBuilder sb = new StringBuilder();
+		string text = ((args.Length > 1) ? args[1] : "ac");
+		string q = ((args.Length > 2) ? args[2] : "kutay");
+		try
+		{
+			if (text == "kapat")
+			{
+				EverythingLauncher.StopIfStartedByDock();
+				sb.AppendLine("kapat: istendi");
+			}
+			else
+			{
+				sb.AppendLine("calisiyordu: " + EverythingClient.Running);
+				Stopwatch t = Stopwatch.StartNew();
+				bool value = await EverythingLauncher.EnsureRunning();
+				StringBuilder stringBuilder = sb;
+				StringBuilder stringBuilder2 = stringBuilder;
+				StringBuilder.AppendInterpolatedStringHandler handler = new StringBuilder.AppendInterpolatedStringHandler(35, 4, stringBuilder);
+				handler.AppendLiteral("hazir: ");
+				handler.AppendFormatted(value);
+				handler.AppendLiteral(" (");
+				handler.AppendFormatted(t.ElapsedMilliseconds);
+				handler.AppendLiteral(" ms), db: ");
+				handler.AppendFormatted(EverythingLauncher.DbLoaded());
+				handler.AppendLiteral(", pencere acik: ");
+				handler.AppendFormatted(EverythingLauncher.MainWindowVisible());
+				stringBuilder2.AppendLine(ref handler);
+				using EverythingClient c = new EverythingClient();
+				List<string> roots = WindowsSearch.UserRoots();
+				List<SearchHit> list = await c.Search(WinSearch.EverythingQuery(q, roots), 40);
+				List<SearchHit> list2 = list?.Where((SearchHit h) => WinSearch.AllowedFile(h.FullPath, roots)).Take(8).ToList();
+				stringBuilder = sb;
+				StringBuilder stringBuilder3 = stringBuilder;
+				handler = new StringBuilder.AppendInterpolatedStringHandler(10, 2, stringBuilder);
+				handler.AppendLiteral("arama '");
+				handler.AppendFormatted(q);
+				handler.AppendLiteral("': ");
+				handler.AppendFormatted((list == null) ? "yanit yok" : (list.Count + " sonuc, gosterilecek " + list2.Count));
+				stringBuilder3.AppendLine(ref handler);
+			}
+		}
+		catch (Exception ex)
+		{
+			sb.AppendLine("HATA: " + ex.GetType().Name + " " + ex.Message);
+		}
+		try
+		{
+			File.WriteAllText(Path.Combine(Path.GetTempPath(), "kutidock-everything-tani.txt"), sb.ToString());
+		}
+		catch (Exception)
+		{
+		}
+		Shutdown(0);
+	}
+
+	private static void SesTani()
+	{
+		StringBuilder sb = new StringBuilder();
+		CoreAudio.Error = delegate(string w, Exception ex2)
+		{
+			StringBuilder stringBuilder = sb;
+			StringBuilder.AppendInterpolatedStringHandler handler = new StringBuilder.AppendInterpolatedStringHandler(8, 3, stringBuilder);
+			handler.AppendFormatted(w);
+			handler.AppendLiteral(" HATA: ");
+			handler.AppendFormatted(ex2.GetType().Name);
+			handler.AppendLiteral(" ");
+			handler.AppendFormatted(ex2.Message);
+			stringBuilder.AppendLine(ref handler);
+		};
+		CoreAudio coreAudio = new CoreAudio();
+		sb.AppendLine("apartment: " + Thread.CurrentThread.GetApartmentState());
+		List<CoreAudio.Device> list = coreAudio.Outputs();
+		sb.AppendLine("aygit: " + list.Count + ", varsayilan: " + list.Count((CoreAudio.Device d) => d.IsDefault));
+		(float, bool)? tuple = coreAudio.Read();
+		sb.AppendLine("okuma: " + ((!tuple.HasValue) ? "yok" : $"{tuple.Value.Item1:0.00} sessiz={tuple.Value.Item2}"));
+		try
+		{
+			File.WriteAllText(Path.Combine(Path.GetTempPath(), "kutidock-ses-tani.txt"), sb.ToString());
+		}
+		catch (Exception)
+		{
+		}
+	}
+
+	private static void Log(Exception ex)
+	{
+		if (ex == null)
+		{
+			return;
+		}
+		try
+		{
+			Directory.CreateDirectory(Services.DataDir);
+			RotatingLog.Append(Path.Combine(Services.DataDir, "hata.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {ex}\n\n", 1048576L);
+		}
+		catch (Exception)
+		{
+		}
+	}
 }

@@ -1,205 +1,336 @@
-// Kuti Dock 1.7.0 (özgün kod, MIT © 2026 Kutay Kılıç): üst çubuk menü komutları, gerçekten çalışan hâlleriyle.
+using System;
 using System.Diagnostics;
+using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
-using System.Text;
+using System.Threading.Tasks;
 using KutiDock.Core;
 using KutiDock.Mac.Interop;
-using static KutiDock.Mac.Interop.NativeMethods;
 
 namespace KutiDock.Mac.Core;
 
-/// <summary>
-/// "Hakkında", "Dosya konumunu göster" ve Kes/Kopyala/Yapıştır gibi kısayol komutları. Eskiden: konum yalnızca
-/// `explorer /select` ile ve yol bulunamazsa sessizce hiçbir şey yapmadan açılıyordu; kısayollar menü kapandıktan 90 ms
-/// sonra pencere öne geçmeden SendInput ile basılıyordu (ağır/büyük pencerelerde tuşlar kayboluyordu). Şimdi:
-/// konum SHOpenFolderAndSelectItems ile açılır, olmazsa nedeni "Hakkında" penceresinde yazar; kısayollar pencere gerçekten
-/// öne geçtikten sonra (klasik metin kutularına doğrudan WM_CUT/COPY/PASTE) teslim edilir.
-/// </summary>
 internal static class MenuCommands
 {
-    // ───────────── Dosya konumu ─────────────
+	private struct GUITHREADINFO
+	{
+		public int cbSize;
 
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-    static extern int SHParseDisplayName(string name, IntPtr bindingContext, out IntPtr pidl, uint sfgaoIn, out uint sfgaoOut);
-    [DllImport("shell32.dll")]
-    static extern int SHOpenFolderAndSelectItems(IntPtr pidlFolder, uint cidl, IntPtr[]? apidl, uint flags);
-    [DllImport("ole32.dll")]
-    static extern void CoTaskMemFree(IntPtr p);
+		public uint flags;
 
-    /// <summary>Dosyayı Gezgin'de seçili açar (klasörse klasörü açar). Açılamazsa false ve neden günlükte.</summary>
-    public static bool Reveal(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path)) { Log.Info("Reveal: no path"); return false; }
-        try
-        {
-            if (Directory.Exists(path))
-            {
-                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true })?.Dispose();
-                return true;
-            }
-            if (!File.Exists(path)) { Log.Info($"Reveal: not found {path}"); return false; }
-            int hr = SHParseDisplayName(path, IntPtr.Zero, out var pidl, 0, out _);
-            if (hr == 0 && pidl != IntPtr.Zero)
-            {
-                try
-                {
-                    hr = SHOpenFolderAndSelectItems(pidl, 0, null, 0);
-                    if (hr == 0) { Log.Info($"Reveal: selected {path}"); return true; }
-                }
-                finally { CoTaskMemFree(pidl); }
-            }
-            Log.Info($"Reveal: shell call failed (0x{hr:X8}), falling back to explorer /select");
-            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true })?.Dispose();
-            return true;
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "Reveal");
-            return false;
-        }
-    }
+		public nint hwndActive;
 
-    // ───────────── Hakkında ─────────────
+		public nint hwndFocus;
 
-    /// <summary>Penceredeki uygulamanın adı, sürümü, yayıncısı ve konumu. Okunamayan alanlar boş kalır; hata fırlatmaz.</summary>
-    public static AboutInfo About(IntPtr hwnd, string appName)
-    {
-        string? exe = null, aumid = null;
-        int? pid = null;
-        try
-        {
-            if (hwnd != IntPtr.Zero && IsWindow(hwnd))
-            {
-                var id = AppIdentity.FromWindow(hwnd, GetClassName(hwnd));
-                exe = id.ExePath; aumid = id.Aumid;
-                GetWindowThreadProcessId(hwnd, out uint p);
-                pid = (int)p;
-                // Başlığı/süreci okunamayan yerde: çalışan sürecin ana modülü
-                if (exe is null && pid > 0)
-                {
-                    try { using var proc = Process.GetProcessById(pid.Value); exe = proc.MainModule?.FileName; } catch (Exception) { }
-                }
-            }
-        }
-        catch (Exception ex) { Log.Error(ex, "About: identity"); }
+		public nint hwndCapture;
 
-        string? version = null, company = null, description = null;
-        if (exe is not null && File.Exists(exe))
-        {
-            try
-            {
-                var v = FileVersionInfo.GetVersionInfo(exe);
-                version = FirstText(v.ProductVersion, v.FileVersion);
-                company = FirstText(v.CompanyName);
-                description = FirstText(v.FileDescription);
-            }
-            catch (Exception) { }
-        }
-        bool elevated = exe is null && pid > 0 && pid != Environment.ProcessId && !CanQuery(pid!.Value);
-        return new AboutInfo(AboutInfo.DisplayName(appName, exe, null), version, company, description, exe, aumid, pid, elevated);
-    }
+		public nint hwndMenuOwner;
 
-    static string? FirstText(params string?[] values) => values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
+		public nint hwndMoveSize;
 
-    static bool CanQuery(int pid)
-    {
-        var h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
-        if (h == IntPtr.Zero) return false;
-        CloseHandle(h);
-        return true;
-    }
+		public nint hwndCaret;
 
-    // ───────────── Kısayollar ─────────────
+		public RECT rcCaret;
+	}
 
-    [StructLayout(LayoutKind.Sequential)]
-    struct GUITHREADINFO
-    {
-        public int cbSize; public uint flags;
-        public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
-        public RECT rcCaret;
-    }
-    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint threadId, ref GUITHREADINFO info);
-    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
-    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
-    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+	private struct KEYBDINPUT
+	{
+		public ushort wVk;
 
-    [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo; }
-    [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
-    [StructLayout(LayoutKind.Explicit)] struct InputUnion { [FieldOffset(0)] public KEYBDINPUT ki; [FieldOffset(0)] public MOUSEINPUT mi; }
-    [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public InputUnion u; }
-    [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+		public ushort wScan;
 
-    /// <summary>Odaktaki (alt) pencere: hedefin kendi iş parçacığındaki odak, yoksa hedefin kendisi.</summary>
-    public static IntPtr FocusedControl(IntPtr top)
-    {
-        if (top == IntPtr.Zero) return IntPtr.Zero;
-        uint tid = GetWindowThreadProcessId(top, out _);
-        var info = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
-        return GetGUIThreadInfo(tid, ref info) && info.hwndFocus != IntPtr.Zero ? info.hwndFocus : IntPtr.Zero;
-    }
+		public uint dwFlags;
 
-    /// <summary>
-    /// Kısayolu hedef uygulamaya teslim eder. Önce pencere öne alınır ve gerçekten öne geçene dek (en çok 600 ms) beklenir;
-    /// klasik metin kutularında Kes/Kopyala/Yapıştır/Geri al/Tümünü seç doğrudan denetime iletilir; diğerlerinde tuşlar
-    /// modifiye tuşlar önce olacak biçimde kısa aralıkla basılır. Başarılıysa true.
-    /// </summary>
-    public static async Task<bool> SendShortcutAsync(IntPtr target, string? shortcut, bool desktop)
-    {
-        var vks = Shortcut.VirtualKeys(shortcut);
-        if (vks is null) { Log.Info($"Shortcut '{shortcut}': not understood"); return false; }
-        IntPtr front = GetForegroundWindow();
-        if (!desktop && target != IntPtr.Zero)
-        {
-            if (!IsWindow(target)) { Log.Info($"Shortcut {shortcut}: target window is gone"); return false; }
-            WindowActions.Activate(target);
-            int waited = 0;
-            while (true)
-            {
-                front = GetForegroundWindow();
-                bool ready = front == target || (front != IntPtr.Zero && GetAncestor(front, GA_ROOTOWNER) == target);
-                if (MenuActions.ReadyToSend(ready, waited)) break;
-                await Task.Delay(MenuActions.ActivatePollMs);
-                waited += MenuActions.ActivatePollMs;
-            }
-            await Task.Delay(40); // odak denetime yerleşsin
-            front = GetForegroundWindow();
-        }
+		public uint time;
 
-        uint message = MenuActions.EditMessage(shortcut);
-        if (message != 0)
-        {
-            var focus = FocusedControl(front != IntPtr.Zero ? front : target);
-            string cls = focus != IntPtr.Zero ? GetClassName(focus) : "";
-            if (focus != IntPtr.Zero && MenuActions.UnderstandsEditMessages(cls))
-            {
-                IntPtr w = IntPtr.Zero, l = IntPtr.Zero;
-                if (message == MenuActions.EmSetSel) l = new IntPtr(-1);
-                bool ok = SendMessageTimeout(focus, message, w, l, 2 /*SMTO_ABORTIFHUNG*/, 800, out _) != IntPtr.Zero;
-                Log.Info($"Shortcut {shortcut}: sent to the {cls} control directly ({(ok ? "ok" : "no answer")})");
-                if (ok) return true;
-            }
-        }
+		public nint dwExtraInfo;
+	}
 
-        // Modifiye tuşlar (Ctrl/Shift/Alt/Win) önce, asıl tuş en son; her aşama arasında kısa bekleme
-        int main = vks.Length - 1;
-        for (int i = 0; i < main; i++) { Press(vks[i], false); }
-        if (main > 0) await Task.Delay(MenuActions.ModifierGapMs);
-        Press(vks[main], false);
-        await Task.Delay(MenuActions.ModifierGapMs);
-        Press(vks[main], true);
-        for (int i = main - 1; i >= 0; i--) Press(vks[i], true);
-        Log.Info($"Shortcut {shortcut}: keys sent to {GetClassName(front)}");
-        return true;
-    }
+	private struct MOUSEINPUT
+	{
+		public int dx;
 
-    static void Press(ushort vk, bool up)
-    {
-        var input = new INPUT[1];
-        input[0] = new INPUT
-        {
-            type = 1,
-            u = new InputUnion { ki = new KEYBDINPUT { wVk = vk, dwFlags = (up ? 2u : 0u) | (Shortcut.Extended(vk) ? 1u : 0u) } },
-        };
-        SendInput(1, input, Marshal.SizeOf<INPUT>());
-    }
+		public int dy;
+
+		public uint mouseData;
+
+		public uint dwFlags;
+
+		public uint time;
+
+		public nint dwExtraInfo;
+	}
+
+	[StructLayout(LayoutKind.Explicit)]
+	private struct InputUnion
+	{
+		[FieldOffset(0)]
+		public KEYBDINPUT ki;
+
+		[FieldOffset(0)]
+		public MOUSEINPUT mi;
+	}
+
+	private struct INPUT
+	{
+		public uint type;
+
+		public InputUnion u;
+	}
+
+	[DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+	private static extern int SHParseDisplayName(string name, nint bindingContext, out nint pidl, uint sfgaoIn, out uint sfgaoOut);
+
+	[DllImport("shell32.dll")]
+	private static extern int SHOpenFolderAndSelectItems(nint pidlFolder, uint cidl, nint[]? apidl, uint flags);
+
+	[DllImport("ole32.dll")]
+	private static extern void CoTaskMemFree(nint p);
+
+	public static bool Reveal(string? path)
+	{
+		if (string.IsNullOrWhiteSpace(path))
+		{
+			Log.Info("Reveal: no path");
+			return false;
+		}
+		try
+		{
+			if (Directory.Exists(path))
+			{
+				Process.Start(new ProcessStartInfo("explorer.exe", "\"" + path + "\"")
+				{
+					UseShellExecute = true
+				})?.Dispose();
+				return true;
+			}
+			if (!File.Exists(path))
+			{
+				Log.Info("Reveal: not found " + path);
+				return false;
+			}
+			nint pidl;
+			uint sfgaoOut;
+			int num = SHParseDisplayName(path, IntPtr.Zero, out pidl, 0u, out sfgaoOut);
+			if (num == 0 && pidl != IntPtr.Zero)
+			{
+				try
+				{
+					num = SHOpenFolderAndSelectItems(pidl, 0u, null, 0u);
+					if (num == 0)
+					{
+						Log.Info("Reveal: selected " + path);
+						return true;
+					}
+				}
+				finally
+				{
+					CoTaskMemFree(pidl);
+				}
+			}
+			Log.Info($"Reveal: shell call failed (0x{num:X8}), falling back to explorer /select");
+			Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"")
+			{
+				UseShellExecute = true
+			})?.Dispose();
+			return true;
+		}
+		catch (Exception ex)
+		{
+			Log.Error(ex, "Reveal");
+			return false;
+		}
+	}
+
+	public static AboutInfo About(nint hwnd, string appName)
+	{
+		string text = null;
+		string aumid = null;
+		int? num = null;
+		try
+		{
+			if (hwnd != IntPtr.Zero && IsWindow(hwnd))
+			{
+				AppIdentity appIdentity = AppIdentity.FromWindow(hwnd, NativeMethods.GetClassName(hwnd));
+				text = appIdentity.ExePath;
+				aumid = appIdentity.Aumid;
+				NativeMethods.GetWindowThreadProcessId(hwnd, out var processId);
+				num = (int)processId;
+				if (text == null && num > 0)
+				{
+					try
+					{
+						using Process process = Process.GetProcessById(num.Value);
+						text = process.MainModule?.FileName;
+					}
+					catch (Exception)
+					{
+					}
+				}
+			}
+		}
+		catch (Exception ex2)
+		{
+			Log.Error(ex2, "About: identity");
+		}
+		string version = null;
+		string publisher = null;
+		string description = null;
+		if (text != null && File.Exists(text))
+		{
+			try
+			{
+				FileVersionInfo versionInfo = FileVersionInfo.GetVersionInfo(text);
+				version = FirstText(versionInfo.ProductVersion, versionInfo.FileVersion);
+				publisher = FirstText(versionInfo.CompanyName);
+				description = FirstText(versionInfo.FileDescription);
+			}
+			catch (Exception)
+			{
+			}
+		}
+		bool elevated = text == null && num > 0 && num != Environment.ProcessId && !CanQuery(num.Value);
+		return new AboutInfo(AboutInfo.DisplayName(appName, text, null), version, publisher, description, text, aumid, num, elevated);
+	}
+
+	private static string? FirstText(params string?[] values)
+	{
+		return values.FirstOrDefault((string v) => !string.IsNullOrWhiteSpace(v));
+	}
+
+	private static bool CanQuery(int pid)
+	{
+		nint num = NativeMethods.OpenProcess(4096u, inherit: false, (uint)pid);
+		if (num == IntPtr.Zero)
+		{
+			return false;
+		}
+		NativeMethods.CloseHandle(num);
+		return true;
+	}
+
+	[DllImport("user32.dll")]
+	private static extern bool GetGUIThreadInfo(uint threadId, ref GUITHREADINFO info);
+
+	[DllImport("user32.dll")]
+	private static extern nint SendMessageTimeout(nint h, uint msg, nint w, nint l, uint flags, uint timeout, out nint result);
+
+	[DllImport("user32.dll")]
+	private static extern bool IsWindow(nint h);
+
+	[DllImport("user32.dll")]
+	private static extern nint GetAncestor(nint h, uint flags);
+
+	[DllImport("user32.dll", SetLastError = true)]
+	private static extern uint SendInput(uint n, INPUT[] inputs, int size);
+
+	public static nint FocusedControl(nint top)
+	{
+		if (top == IntPtr.Zero)
+		{
+			return IntPtr.Zero;
+		}
+		uint processId;
+		uint windowThreadProcessId = NativeMethods.GetWindowThreadProcessId(top, out processId);
+		GUITHREADINFO info = new GUITHREADINFO
+		{
+			cbSize = Marshal.SizeOf<GUITHREADINFO>()
+		};
+		if (!GetGUIThreadInfo(windowThreadProcessId, ref info) || info.hwndFocus == IntPtr.Zero)
+		{
+			return IntPtr.Zero;
+		}
+		return info.hwndFocus;
+	}
+
+	public static async Task<bool> SendShortcutAsync(nint target, string? shortcut, bool desktop)
+	{
+		ushort[] vks = Shortcut.VirtualKeys(shortcut);
+		if (vks == null)
+		{
+			Log.Info("Shortcut '" + shortcut + "': not understood");
+			return false;
+		}
+		nint front = NativeMethods.GetForegroundWindow();
+		if (!desktop && target != IntPtr.Zero)
+		{
+			if (!IsWindow(target))
+			{
+				Log.Info("Shortcut " + shortcut + ": target window is gone");
+				return false;
+			}
+			WindowActions.Activate(target);
+			int waited = 0;
+			while (true)
+			{
+				front = NativeMethods.GetForegroundWindow();
+				if (MenuActions.ReadyToSend(front == target || (front != IntPtr.Zero && GetAncestor(front, 3u) == target), waited))
+				{
+					break;
+				}
+				await Task.Delay(20);
+				waited += 20;
+			}
+			await Task.Delay(40);
+			front = NativeMethods.GetForegroundWindow();
+		}
+		uint num = MenuActions.EditMessage(shortcut);
+		if (num != 0)
+		{
+			nint num2 = FocusedControl((front != IntPtr.Zero) ? front : target);
+			string text = ((num2 != IntPtr.Zero) ? NativeMethods.GetClassName(num2) : "");
+			if (num2 != IntPtr.Zero && MenuActions.UnderstandsEditMessages(text))
+			{
+				nint zero = IntPtr.Zero;
+				nint l = IntPtr.Zero;
+				if (num == 177)
+				{
+					l = new IntPtr(-1);
+				}
+				nint result;
+				bool flag = SendMessageTimeout(num2, num, zero, l, 2u, 800u, out result) != IntPtr.Zero;
+				Log.Info($"Shortcut {shortcut}: sent to the {text} control directly ({(flag ? "ok" : "no answer")})");
+				if (flag)
+				{
+					return true;
+				}
+			}
+		}
+		int main = vks.Length - 1;
+		for (int i = 0; i < main; i++)
+		{
+			Press(vks[i], up: false);
+		}
+		if (main > 0)
+		{
+			await Task.Delay(12);
+		}
+		Press(vks[main], up: false);
+		await Task.Delay(12);
+		Press(vks[main], up: true);
+		for (int num3 = main - 1; num3 >= 0; num3--)
+		{
+			Press(vks[num3], up: true);
+		}
+		Log.Info("Shortcut " + shortcut + ": keys sent to " + NativeMethods.GetClassName(front));
+		return true;
+	}
+
+	private static void Press(ushort vk, bool up)
+	{
+		SendInput(1u, new INPUT[1]
+		{
+			new INPUT
+			{
+				type = 1u,
+				u = new InputUnion
+				{
+					ki = new KEYBDINPUT
+					{
+						wVk = vk,
+						dwFlags = ((uint)(up ? 2 : 0) | (Shortcut.Extended(vk) ? 1u : 0u))
+					}
+				}
+			}
+		}, Marshal.SizeOf<INPUT>());
+	}
 }

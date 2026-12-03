@@ -1,76 +1,79 @@
-// Gravitone kaynak kodu (https://github.com/lupanostefano/Gravitone), Copyright (c) 2026 Stefano Lupano, MIT Lisansı.
-// Kuti Dock için uyarlandı (ad, veri klasörü, Türkçe arayüz, Kuti widget entegrasyonu). Lisans: LICENSE-Gravitone.txt
+using System;
 using System.Runtime.InteropServices;
 using KutiDock.Mac.Core;
-using MsNative = ManagedShell.Interop.NativeMethods;
+using ManagedShell.Interop;
 
 namespace KutiDock.Mac.Interop;
 
-/// <summary>
-/// App bar requests (ours and every other app's) reach the menu bar's tray window first, since
-/// apps look the taskbar up by class. The tray service forwards them to Explorer unchanged, which
-/// works for most of them but not for the three that pass a rectangle through shared memory:
-/// Explorer cannot open memory shared with another process. Those are re-shared with Explorer,
-/// sent on, and the answer copied back (the same approach as ManagedShell's own app bar manager).
-/// </summary>
 internal static class AppBarRelay
 {
-    public static IntPtr Handle(MsNative.APPBARMSGDATAV3 amd, ref bool handled)
-    {
-        var message = (MsNative.ABMsg)amd.dwMessage;
-        if (message is not (MsNative.ABMsg.ABM_QUERYPOS or MsNative.ABMsg.ABM_SETPOS or MsNative.ABMsg.ABM_GETTASKBARPOS))
-            return IntPtr.Zero; // forwarded as is
+	private const int WM_COPYDATA = 74;
 
-        var explorerTray = TaskbarState.FindExplorerTray();
-        if (explorerTray == IntPtr.Zero) return IntPtr.Zero;
-        NativeMethods.GetWindowThreadProcessId(explorerTray, out uint explorerPid);
-
-        int size = Marshal.SizeOf<MsNative.APPBARDATAV2>();
-        var sourceData = MsNative.SHLockShared((IntPtr)amd.hSharedMemory, (uint)amd.dwSourceProcessId);
-        if (sourceData == IntPtr.Zero) return IntPtr.Zero;
-        var shared = MsNative.SHAllocShared(IntPtr.Zero, (uint)size, explorerPid);
-        var amdBuffer = IntPtr.Zero;
-        var copyBuffer = IntPtr.Zero;
-        try
-        {
-            var sharedData = MsNative.SHLockShared(shared, explorerPid);
-            if (sharedData == IntPtr.Zero) return IntPtr.Zero;
-            Marshal.StructureToPtr(Marshal.PtrToStructure<MsNative.APPBARDATAV2>(sourceData), sharedData, false);
-            MsNative.SHUnlockShared(sharedData);
-
-            amd.hSharedMemory = (long)shared;
-            amd.dwSourceProcessId = (int)explorerPid;
-            amdBuffer = Marshal.AllocHGlobal(Marshal.SizeOf<MsNative.APPBARMSGDATAV3>());
-            Marshal.StructureToPtr(amd, amdBuffer, false);
-            var copy = new MsNative.COPYDATASTRUCT
-            {
-                dwData = IntPtr.Zero,
-                cbData = Marshal.SizeOf<MsNative.APPBARMSGDATAV3>(),
-                lpData = amdBuffer,
-            };
-            copyBuffer = Marshal.AllocHGlobal(Marshal.SizeOf<MsNative.COPYDATASTRUCT>());
-            Marshal.StructureToPtr(copy, copyBuffer, false);
-
-            var result = NativeMethods.SendMessage(explorerTray, WM_COPYDATA, (IntPtr)amd.abd.hWnd, copyBuffer);
-            handled = true;
-
-            // Explorer writes its answer (the granted rectangle) into the shared block.
-            var answer = MsNative.SHLockShared(shared, explorerPid);
-            if (answer != IntPtr.Zero)
-            {
-                Marshal.StructureToPtr(Marshal.PtrToStructure<MsNative.APPBARDATAV2>(answer), sourceData, false);
-                MsNative.SHUnlockShared(answer);
-            }
-            return result;
-        }
-        finally
-        {
-            MsNative.SHUnlockShared(sourceData);
-            MsNative.SHFreeShared(shared, explorerPid);
-            if (amdBuffer != IntPtr.Zero) Marshal.FreeHGlobal(amdBuffer);
-            if (copyBuffer != IntPtr.Zero) Marshal.FreeHGlobal(copyBuffer);
-        }
-    }
-
-    const int WM_COPYDATA = 0x004A;
+	public static nint Handle(ManagedShell.Interop.NativeMethods.APPBARMSGDATAV3 amd, ref bool handled)
+	{
+		ManagedShell.Interop.NativeMethods.ABMsg dwMessage = (ManagedShell.Interop.NativeMethods.ABMsg)amd.dwMessage;
+		if (((uint)(dwMessage - 2) > 1u && dwMessage != ManagedShell.Interop.NativeMethods.ABMsg.ABM_GETTASKBARPOS) || 1 == 0)
+		{
+			return IntPtr.Zero;
+		}
+		nint num = TaskbarState.FindExplorerTray();
+		if (num == IntPtr.Zero)
+		{
+			return IntPtr.Zero;
+		}
+		NativeMethods.GetWindowThreadProcessId(num, out var processId);
+		int dwSize = Marshal.SizeOf<ManagedShell.Interop.NativeMethods.APPBARDATAV2>();
+		nint num2 = ManagedShell.Interop.NativeMethods.SHLockShared((nint)amd.hSharedMemory, (uint)amd.dwSourceProcessId);
+		if (num2 == IntPtr.Zero)
+		{
+			return IntPtr.Zero;
+		}
+		nint num3 = ManagedShell.Interop.NativeMethods.SHAllocShared(IntPtr.Zero, (uint)dwSize, processId);
+		nint num4 = IntPtr.Zero;
+		nint num5 = IntPtr.Zero;
+		try
+		{
+			nint num6 = ManagedShell.Interop.NativeMethods.SHLockShared(num3, processId);
+			if (num6 == IntPtr.Zero)
+			{
+				return IntPtr.Zero;
+			}
+			Marshal.StructureToPtr(Marshal.PtrToStructure<ManagedShell.Interop.NativeMethods.APPBARDATAV2>(num2), num6, fDeleteOld: false);
+			ManagedShell.Interop.NativeMethods.SHUnlockShared(num6);
+			amd.hSharedMemory = num3;
+			amd.dwSourceProcessId = (int)processId;
+			num4 = Marshal.AllocHGlobal(Marshal.SizeOf<ManagedShell.Interop.NativeMethods.APPBARMSGDATAV3>());
+			Marshal.StructureToPtr(amd, num4, fDeleteOld: false);
+			ManagedShell.Interop.NativeMethods.COPYDATASTRUCT structure = new ManagedShell.Interop.NativeMethods.COPYDATASTRUCT
+			{
+				dwData = IntPtr.Zero,
+				cbData = Marshal.SizeOf<ManagedShell.Interop.NativeMethods.APPBARMSGDATAV3>(),
+				lpData = num4
+			};
+			num5 = Marshal.AllocHGlobal(Marshal.SizeOf<ManagedShell.Interop.NativeMethods.COPYDATASTRUCT>());
+			Marshal.StructureToPtr(structure, num5, fDeleteOld: false);
+			nint result = NativeMethods.SendMessage(num, 74, (nint)amd.abd.hWnd, num5);
+			handled = true;
+			nint num7 = ManagedShell.Interop.NativeMethods.SHLockShared(num3, processId);
+			if (num7 != IntPtr.Zero)
+			{
+				Marshal.StructureToPtr(Marshal.PtrToStructure<ManagedShell.Interop.NativeMethods.APPBARDATAV2>(num7), num2, fDeleteOld: false);
+				ManagedShell.Interop.NativeMethods.SHUnlockShared(num7);
+			}
+			return result;
+		}
+		finally
+		{
+			ManagedShell.Interop.NativeMethods.SHUnlockShared(num2);
+			ManagedShell.Interop.NativeMethods.SHFreeShared(num3, processId);
+			if (num4 != IntPtr.Zero)
+			{
+				Marshal.FreeHGlobal(num4);
+			}
+			if (num5 != IntPtr.Zero)
+			{
+				Marshal.FreeHGlobal(num5);
+			}
+		}
+	}
 }

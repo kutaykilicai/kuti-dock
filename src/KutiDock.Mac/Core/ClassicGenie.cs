@@ -1,173 +1,305 @@
-// Kuti Dock: Gravitone'un Genie efektini (MIT, © 2026 Stefano Lupano; bkz. LICENSE-Gravitone.txt) klasik dock'un
-// uygulama simgelerine bağlar. Mantık UI/DockWindow.cs'deki TryGenieMinimize/TryGenieRestore'dan alındı.
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using KutiDock.Core;
 using KutiDock.Mac.Interop;
-using static KutiDock.Mac.Interop.NativeMethods;
 
 namespace KutiDock.Mac.Core;
 
-/// <summary>
-/// Klasik dock için Genie: pencere simgeye akarak küçülür, küçültülmüşse simgeden büyüyerek geri gelir.
-/// Çalışamazsa (ekran kartı, tam ekran, yakalama yok) false döner; çağıran normal küçültme/öne getirmeye düşer.
-/// </summary>
 internal static class ClassicGenie
 {
-    static readonly Dictionary<IntPtr, GenieCapture> Cache = [];
-    static readonly List<IntPtr> Order = [];
-    static GenieAnimation? _running;
-    static readonly HashSet<IntPtr> OwnMinimize = [];          // dock tıklamasıyla başlayan küçültmeler (kanca ikinci kez oynatmasın)
-    static (IntPtr Hwnd, GenieCapture Capture, DateTime At)? _fresh; // öndeki pencerenin son görüntüsü
-    static readonly KutiDock.Core.CaptureBuffer Spare = new(); // 1.6.22: kullanılmadan eskiyen görüntünün dizisi
-    const int CacheMax = 5; // tam ekran yakalama ~8 MB
+	private static readonly Dictionary<nint, GenieCapture> Cache = new Dictionary<nint, GenieCapture>();
 
-    static void SetTransitions(IntPtr hwnd, bool disabled)
-    {
-        int value = disabled ? 1 : 0;
-        DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, ref value, sizeof(int));
-    }
+	private static readonly List<nint> Order = new List<nint>();
 
-    /// <summary>Pencere dock'tan Genie ile küçültüldü mü (geri gelişi de Genie ile oynar).</summary>
-    public static bool HasCapture(IntPtr hwnd) => Cache.ContainsKey(hwnd);
+	private static GenieAnimation? _running;
 
-    static bool Ready => _running is null && GenieRenderer.Instance.Available;
+	private static readonly HashSet<nint> OwnMinimize = new HashSet<nint>();
 
-    /// <summary>Pencereyi Genie ile simgeye küçültür. <paramref name="icon"/>: simgenin ekran dikdörtgeni (piksel).</summary>
-    public static bool Minimize(IntPtr hwnd, RECT icon, DockEdge edge, IntPtr dock)
-    {
-        try
-        {
-            Prune();
-            if (!Ready) return Skip("minimize", _running is not null ? "another animation is running" : "graphics card not usable");
-            if (IsIconic(hwnd) || !IsWindowVisible(hwnd) || IsCloaked(hwnd)) return Skip("minimize", "window already minimized, hidden or on another desktop");
-            var capture = GenieCapture.From(hwnd);
-            if (capture is null) return Skip("minimize", GenieCapture.LastFailure);
-            Remember(hwnd, capture);
-            SetTransitions(hwnd, true); // Windows'un kendi küçültmesi altta oynamasın
-            OwnMinimize.Add(hwnd);
-            var a = new GenieAnimation(capture, icon, edge, expand: false,
-                started: () => WindowActions.Minimize(hwnd), finished: () => { }, durationMs: 520, lingerMs: 0);
-            a.Ended += () => { SetTransitions(hwnd, false); _running = null; OwnMinimize.Remove(hwnd); if (!IsIconic(hwnd)) Cache.Remove(hwnd); };
-            _running = a;
-            if (a.Start(dock)) return true;
-            _running = null; SetTransitions(hwnd, false);
-            return Skip("minimize", "overlay could not start");
-        }
-        catch (Exception ex) { _running = null; Log.Error(ex, "Classic genie"); }
-        return false;
-    }
+	private static (nint Hwnd, GenieCapture Capture, DateTime At)? _fresh;
 
-    /// <summary>Küçültülmüş pencereyi simgeden büyüterek geri getirir (yalnızca dock'tan Genie ile küçültüldüyse).</summary>
-    public static bool Restore(IntPtr hwnd, RECT icon, DockEdge edge, IntPtr dock)
-    {
-        try
-        {
-            if (!Ready) return Skip("restore", _running is not null ? "another animation is running" : "graphics card not usable");
-            if (!IsIconic(hwnd)) return false;
-            if (!Cache.TryGetValue(hwnd, out var capture)) return Skip("restore", "no captured image: the window was not minimized from the Dock");
-            SetTransitions(hwnd, true);
-            var a = new GenieAnimation(capture, icon, edge, expand: true,
-                started: null, finished: () => WindowActions.Activate(hwnd), durationMs: 460, lingerMs: 140);
-            a.Ended += () => { SetTransitions(hwnd, false); Cache.Remove(hwnd); Order.Remove(hwnd); _running = null; };
-            _running = a;
-            if (a.Start(dock)) return true;
-            _running = null; SetTransitions(hwnd, false);
-            return Skip("restore", "overlay could not start");
-        }
-        catch (Exception ex) { _running = null; Log.Error(ex, "Classic genie"); }
-        return false;
-    }
+	private static readonly CaptureBuffer Spare = new CaptureBuffer();
 
-    /// <summary>
-    /// 1.6.6: dock'tan ilk kez açılan uygulamanın penceresi simgeden büyüyerek gelir. Pencere bu sırada saydam tutulur;
-    /// son karede <paramref name="reveal"/> çağrılır (pencere görünür olur). Oynamazsa false: çağıran hemen gösterir.
-    /// </summary>
-    public static bool PlayLaunch(IntPtr hwnd, GenieCapture capture, RECT icon, DockEdge edge, IntPtr dock, Action reveal)
-    {
-        try
-        {
-            if (!Ready) return Skip("launch", _running is not null ? "another animation is running" : "graphics card not usable");
-            SetTransitions(hwnd, true);
-            var a = new GenieAnimation(capture, icon, edge, expand: true,
-                started: null, finished: reveal, durationMs: 460, lingerMs: 120);
-            a.Ended += () => { SetTransitions(hwnd, false); _running = null; };
-            _running = a;
-            if (a.Start(dock)) return true;
-            _running = null; SetTransitions(hwnd, false);
-            return Skip("launch", "overlay could not start");
-        }
-        catch (Exception ex) { _running = null; Log.Error(ex, "Classic genie"); }
-        return false;
-    }
+	private const int CacheMax = 5;
 
-    // ── 1.6.4: pencerenin kendi küçültme düğmesi / Win+Aşağı ──
-    // Öndeki uygulama penceresinin görüntüsü düşük maliyetle (ön plan değişince ve birkaç saniyede bir) önbelleğe alınır
-    // ve yalnızca o pencerenin Windows küçültme animasyonu kapatılır. Küçültme başlayınca Genie bu görüntüyle oynar;
-    // görüntü dock'tan geri açılışta da kullanılır.
+	private static bool Ready
+	{
+		get
+		{
+			if (_running == null)
+			{
+				return GenieRenderer.Instance.Available;
+			}
+			return false;
+		}
+	}
 
-    /// <summary>Öndeki pencere: Windows'un kendi küçültme animasyonu yalnızca bu pencere için kapatılır.</summary>
-    public static void Hold(IntPtr hwnd) => SetTransitions(hwnd, true);
+	private static void SetTransitions(nint hwnd, bool disabled)
+	{
+		int value = (disabled ? 1 : 0);
+		NativeMethods.DwmSetWindowAttribute(hwnd, 3, ref value, 4);
+	}
 
-    /// <summary>Pencere artık önde değil: animasyonu geri açılır (dock'tan Genie ile geri gelmeyi bekleyen hariç).</summary>
-    public static void Release(IntPtr hwnd)
-    {
-        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return;
-        if (IsIconic(hwnd) && Cache.ContainsKey(hwnd)) return;
-        SetTransitions(hwnd, false);
-    }
+	public static bool HasCapture(nint hwnd)
+	{
+		return Cache.ContainsKey(hwnd);
+	}
 
-    /// <summary>Öndeki pencerenin son görüntüsü (arka planda alınır).</summary>
-    public static void SetFresh(IntPtr hwnd, GenieCapture capture)
-    {
-        // 1.6.22: önceki görüntü kullanılmadı (küçültme olmadı): dizisi bir sonraki yakalamaya yedek
-        if (_fresh is { } old && !ReferenceEquals(old.Capture.Pixels, capture.Pixels)) Spare.Give(old.Capture.Pixels);
-        _fresh = (hwnd, capture, DateTime.UtcNow);
-    }
+	public static bool Minimize(nint hwnd, RECT icon, DockEdge edge, nint dock)
+	{
+		try
+		{
+			Prune();
+			if (!Ready)
+			{
+				return Skip("minimize", (_running != null) ? "another animation is running" : "graphics card not usable");
+			}
+			if (NativeMethods.IsIconic(hwnd) || !NativeMethods.IsWindowVisible(hwnd) || NativeMethods.IsCloaked(hwnd))
+			{
+				return Skip("minimize", "window already minimized, hidden or on another desktop");
+			}
+			GenieCapture genieCapture = GenieCapture.From(hwnd);
+			if (genieCapture == null)
+			{
+				return Skip("minimize", GenieCapture.LastFailure);
+			}
+			Remember(hwnd, genieCapture);
+			SetTransitions(hwnd, disabled: true);
+			OwnMinimize.Add(hwnd);
+			GenieAnimation genieAnimation = new GenieAnimation(genieCapture, icon, edge, expand: false, delegate
+			{
+				WindowActions.Minimize(hwnd);
+			}, delegate
+			{
+			}, 520, 0);
+			genieAnimation.Ended += delegate
+			{
+				SetTransitions(hwnd, disabled: false);
+				_running = null;
+				OwnMinimize.Remove(hwnd);
+				if (!NativeMethods.IsIconic(hwnd))
+				{
+					Cache.Remove(hwnd);
+				}
+			};
+			_running = genieAnimation;
+			if (genieAnimation.Start(dock))
+			{
+				return true;
+			}
+			_running = null;
+			SetTransitions(hwnd, disabled: false);
+			return Skip("minimize", "overlay could not start");
+		}
+		catch (Exception ex)
+		{
+			_running = null;
+			Log.Error(ex, "Classic genie");
+		}
+		return false;
+	}
 
-    /// <summary>1.6.22: arka plan yakalaması için yedek dizi (arayüz iş parçacığında alınır; kullanılmazsa <see cref="ReturnSpare"/>).</summary>
-    public static uint[]? TakeSpare() => Spare.Take();
-    public static void ReturnSpare(uint[]? pixels) => Spare.Give(pixels);
+	public static bool Restore(nint hwnd, RECT icon, DockEdge edge, nint dock)
+	{
+		try
+		{
+			if (!Ready)
+			{
+				return Skip("restore", (_running != null) ? "another animation is running" : "graphics card not usable");
+			}
+			if (!NativeMethods.IsIconic(hwnd))
+			{
+				return false;
+			}
+			if (!Cache.TryGetValue(hwnd, out GenieCapture value))
+			{
+				return Skip("restore", "no captured image: the window was not minimized from the Dock");
+			}
+			SetTransitions(hwnd, disabled: true);
+			GenieAnimation genieAnimation = new GenieAnimation(value, icon, edge, expand: true, null, delegate
+			{
+				WindowActions.Activate(hwnd);
+			}, 460, 140);
+			genieAnimation.Ended += delegate
+			{
+				SetTransitions(hwnd, disabled: false);
+				Cache.Remove(hwnd);
+				Order.Remove(hwnd);
+				_running = null;
+			};
+			_running = genieAnimation;
+			if (genieAnimation.Start(dock))
+			{
+				return true;
+			}
+			_running = null;
+			SetTransitions(hwnd, disabled: false);
+			return Skip("restore", "overlay could not start");
+		}
+		catch (Exception ex)
+		{
+			_running = null;
+			Log.Error(ex, "Classic genie");
+		}
+		return false;
+	}
 
-    /// <summary>Arka plan iş parçacığında görüntü; başarısızsa null. <paramref name="buffer"/>: yeniden kullanılacak dizi.</summary>
-    public static GenieCapture? Capture(IntPtr hwnd, ref uint[]? buffer)
-    {
-        try { return IsWindow(hwnd) && !IsIconic(hwnd) && IsWindowVisible(hwnd) ? GenieCapture.From(hwnd, ref buffer) : null; }
-        catch (Exception) { return null; }
-    }
+	public static bool PlayLaunch(nint hwnd, GenieCapture capture, RECT icon, DockEdge edge, nint dock, Action reveal)
+	{
+		try
+		{
+			if (!Ready)
+			{
+				return Skip("launch", (_running != null) ? "another animation is running" : "graphics card not usable");
+			}
+			SetTransitions(hwnd, disabled: true);
+			GenieAnimation genieAnimation = new GenieAnimation(capture, icon, edge, expand: true, null, reveal, 460, 120);
+			genieAnimation.Ended += delegate
+			{
+				SetTransitions(hwnd, disabled: false);
+				_running = null;
+			};
+			_running = genieAnimation;
+			if (genieAnimation.Start(dock))
+			{
+				return true;
+			}
+			_running = null;
+			SetTransitions(hwnd, disabled: false);
+			return Skip("launch", "overlay could not start");
+		}
+		catch (Exception ex)
+		{
+			_running = null;
+			Log.Error(ex, "Classic genie");
+		}
+		return false;
+	}
 
-    /// <summary>Pencere kendi düğmesiyle küçülmeye başladı: saklanan görüntüyle simgeye Genie.</summary>
-    public static bool PlayMinimizing(IntPtr hwnd, RECT icon, DockEdge edge, IntPtr dock)
-    {
-        try
-        {
-            if (OwnMinimize.Contains(hwnd)) return false; // dock tıklaması zaten oynatıyor
-            if (_fresh is not { } f || f.Hwnd != hwnd || DateTime.UtcNow - f.At > TimeSpan.FromSeconds(30) /* MinimizeGeniePolicy.MaxAge */)
-                return Skip("minimize button", "no recent image of the window");
-            if (!Ready) return Skip("minimize button", _running is not null ? "another animation is running" : "graphics card not usable");
-            _fresh = null;
-            Remember(hwnd, f.Capture);
-            var a = new GenieAnimation(f.Capture, icon, edge, expand: false, started: null, finished: () => { }, durationMs: 520, lingerMs: 0);
-            a.Ended += () => { _running = null; if (!IsIconic(hwnd)) { Cache.Remove(hwnd); SetTransitions(hwnd, false); } };
-            _running = a;
-            if (a.Start(dock)) return true;
-            _running = null;
-            return Skip("minimize button", "overlay could not start");
-        }
-        catch (Exception ex) { _running = null; Log.Error(ex, "Classic genie"); return false; }
-    }
+	public static void Hold(nint hwnd)
+	{
+		SetTransitions(hwnd, disabled: true);
+	}
 
-    static bool Skip(string action, string why)
-    {
-        Log.Info($"Classic genie skipped ({action}): {why}");
-        return false;
-    }
+	public static void Release(nint hwnd)
+	{
+		if (hwnd != IntPtr.Zero && NativeMethods.IsWindow(hwnd) && (!NativeMethods.IsIconic(hwnd) || !Cache.ContainsKey(hwnd)))
+		{
+			SetTransitions(hwnd, disabled: false);
+		}
+	}
 
-    static void Remember(IntPtr hwnd, GenieCapture c)
-    {
-        Cache[hwnd] = c; Order.Remove(hwnd); Order.Add(hwnd);
-        while (Order.Count > CacheMax) { Cache.Remove(Order[0]); Order.RemoveAt(0); }
-    }
+	public static void SetFresh(nint hwnd, GenieCapture capture)
+	{
+		(nint, GenieCapture, DateTime)? fresh = _fresh;
+		if (fresh.HasValue)
+		{
+			(nint, GenieCapture, DateTime) valueOrDefault = fresh.GetValueOrDefault();
+			if (valueOrDefault.Item2.Pixels != capture.Pixels)
+			{
+				Spare.Give(valueOrDefault.Item2.Pixels);
+			}
+		}
+		_fresh = (hwnd, capture, DateTime.UtcNow);
+	}
 
-    static void Prune()
-    {
-        foreach (var h in Order.Where(h => !IsWindow(h) || !IsIconic(h)).ToList()) { Cache.Remove(h); Order.Remove(h); }
-    }
+	public static uint[]? TakeSpare()
+	{
+		return Spare.Take();
+	}
+
+	public static void ReturnSpare(uint[]? pixels)
+	{
+		Spare.Give(pixels);
+	}
+
+	public static GenieCapture? Capture(nint hwnd, ref uint[]? buffer)
+	{
+		try
+		{
+			return (NativeMethods.IsWindow(hwnd) && !NativeMethods.IsIconic(hwnd) && NativeMethods.IsWindowVisible(hwnd)) ? GenieCapture.From(hwnd, ref buffer) : null;
+		}
+		catch (Exception)
+		{
+			return null;
+		}
+	}
+
+	public static bool PlayMinimizing(nint hwnd, RECT icon, DockEdge edge, nint dock)
+	{
+		try
+		{
+			if (OwnMinimize.Contains(hwnd))
+			{
+				return false;
+			}
+			(nint, GenieCapture, DateTime)? fresh = _fresh;
+			if (fresh.HasValue)
+			{
+				(nint, GenieCapture, DateTime) valueOrDefault = fresh.GetValueOrDefault();
+				if (valueOrDefault.Item1 == hwnd && !(DateTime.UtcNow - valueOrDefault.Item3 > TimeSpan.FromSeconds(30.0)))
+				{
+					if (!Ready)
+					{
+						return Skip("minimize button", (_running != null) ? "another animation is running" : "graphics card not usable");
+					}
+					_fresh = null;
+					Remember(hwnd, valueOrDefault.Item2);
+					GenieAnimation genieAnimation = new GenieAnimation(valueOrDefault.Item2, icon, edge, expand: false, null, delegate
+					{
+					}, 520, 0);
+					genieAnimation.Ended += delegate
+					{
+						_running = null;
+						if (!NativeMethods.IsIconic(hwnd))
+						{
+							Cache.Remove(hwnd);
+							SetTransitions(hwnd, disabled: false);
+						}
+					};
+					_running = genieAnimation;
+					if (genieAnimation.Start(dock))
+					{
+						return true;
+					}
+					_running = null;
+					return Skip("minimize button", "overlay could not start");
+				}
+			}
+			return Skip("minimize button", "no recent image of the window");
+		}
+		catch (Exception ex)
+		{
+			_running = null;
+			Log.Error(ex, "Classic genie");
+			return false;
+		}
+	}
+
+	private static bool Skip(string action, string why)
+	{
+		Log.Info("Classic genie skipped (" + action + "): " + why);
+		return false;
+	}
+
+	private static void Remember(nint hwnd, GenieCapture c)
+	{
+		Cache[hwnd] = c;
+		Order.Remove(hwnd);
+		Order.Add(hwnd);
+		while (Order.Count > 5)
+		{
+			Cache.Remove(Order[0]);
+			Order.RemoveAt(0);
+		}
+	}
+
+	private static void Prune()
+	{
+		foreach (nint item in Order.Where((nint h) => !NativeMethods.IsWindow(h) || !NativeMethods.IsIconic(h)).ToList())
+		{
+			Cache.Remove(item);
+			Order.Remove(item);
+		}
+	}
 }

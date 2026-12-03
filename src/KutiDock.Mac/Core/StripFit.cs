@@ -1,25 +1,29 @@
-// Gravitone kaynak kodu değil; Kuti Dock kodu (MIT, © 2026 Kutay Kılıç).
+using System;
+
 namespace KutiDock.Mac.Core;
 
-/// <summary>
-/// Alt şerit: [sol widget'lar] boşluk [Mac dock] boşluk [sağ widget'lar]. Mac dock'un ihtiyacı (büyütme dahil) önce
-/// ayrılır; kalan yer yetmezse widget şeritleri orantılı daralır. Sonuç asla üst üste binmez.
-/// </summary>
 internal static class StripFit
 {
-    /// <summary>İzin verilen sol/sağ genişlikler (piksel); 0 = o tarafta şerit yok ya da yer kalmadı.</summary>
-    public static (double Left, double Right) Sides(double width, double need, double left, double right, double gap)
-    {
-        left = Math.Max(0, left); right = Math.Max(0, right);
-        double gaps = (left > 0 ? gap : 0) + (right > 0 ? gap : 0);
-        double room = width - Math.Max(0, need) - gaps;
-        if (left + right <= 0 || room >= left + right) return (left, right);
-        if (room <= 0) return (0, 0);
-        double f = room / (left + right);
-        return (Math.Floor(left * f), Math.Floor(right * f));
-    }
+	public static (double Left, double Right) Sides(double width, double need, double left, double right, double gap)
+	{
+		left = Math.Max(0.0, left);
+		right = Math.Max(0.0, right);
+		double num = ((left > 0.0) ? gap : 0.0) + ((right > 0.0) ? gap : 0.0);
+		double num2 = width - Math.Max(0.0, need) - num;
+		if (left + right <= 0.0 || num2 >= left + right)
+		{
+			return (Left: left, Right: right);
+		}
+		if (num2 <= 0.0)
+		{
+			return (Left: 0.0, Right: 0.0);
+		}
+		double num3 = num2 / (left + right);
+		return (Left: Math.Floor(left * num3), Right: Math.Floor(right * num3));
+	}
 
-    /// <summary>Mac dock penceresinin şerit içindeki aralığı (sol, sağ), verilen yan genişliklere göre.</summary>
-    public static (double Start, double End) DockRange(double start, double end, double left, double right, double gap) =>
-        (start + (left > 0 ? left + gap : 0), end - (right > 0 ? right + gap : 0));
+	public static (double Start, double End) DockRange(double start, double end, double left, double right, double gap)
+	{
+		return (Start: start + ((left > 0.0) ? (left + gap) : 0.0), End: end - ((right > 0.0) ? (right + gap) : 0.0));
+	}
 }

@@ -1,234 +1,307 @@
-// Gravitone kaynak kodu (https://github.com/lupanostefano/Gravitone), Copyright (c) 2026 Stefano Lupano, MIT Lisansı.
-// Kuti Dock için uyarlandı (ad, veri klasörü, Türkçe arayüz, Kuti widget entegrasyonu). Lisans: LICENSE-Gravitone.txt
+using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using System.Windows.Threading;
 using KutiDock.Mac.Core;
 using KutiDock.Mac.Interop;
-using static KutiDock.Mac.Interop.NativeMethods;
 
 namespace KutiDock.Mac.UI;
 
-/// <summary>
-/// The stack of a folder: its newest items in a grid, opened above the dock icon (Downloads, for
-/// instance). A window that never activates, closed by a click anywhere else, like the dock's menus.
-/// </summary>
 internal sealed class StackWindow : Window
 {
-    const int MaxItems = 12;
-    const double TileWidth = 96;
+	private const int MaxItems = 12;
 
-    readonly DockItem _item;
-    readonly DispatcherTimer _outsideClickWatch = new() { Interval = TimeSpan.FromMilliseconds(40) };
-    readonly FrameworkElement _root;
-    IntPtr _hwnd;
-    bool _closed;
+	private const double TileWidth = 96.0;
 
-    public StackWindow(DockItem item, RECT anchor, double scale, DockEdge edge, Action<bool> closed)
-    {
-        _item = item;
-        Closed += (_, _) => closed(_byOutsideClick);
+	private readonly DockItem _item;
 
-        WindowStyle = WindowStyle.None;
-        AllowsTransparency = true;
-        Background = Brushes.Transparent;
-        ShowInTaskbar = false;
-        ShowActivated = false;
-        ResizeMode = ResizeMode.NoResize;
-        Topmost = true;
-        SizeToContent = SizeToContent.WidthAndHeight;
-        WindowStartupLocation = WindowStartupLocation.Manual;
+	private readonly DispatcherTimer _outsideClickWatch = new DispatcherTimer
+	{
+		Interval = TimeSpan.FromMilliseconds(40.0)
+	};
 
-        _root = BuildContent(item);
-        Content = new Border { Padding = new Thickness(12), Child = _root }; // room for the shadow
+	private readonly FrameworkElement _root;
 
-        // Place it next to the icon, in physical pixels: WPF's Left/Top are in the units of the monitor the
-        // window starts on, wrong when the dock's monitor has another scale. Moved there before it is
-        // shown, the window takes that monitor's scale and SizeToContent gives the size computed here.
-        var measured = (Content as FrameworkElement)!;
-        measured.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        double w = measured.DesiredSize.Width * scale, h = measured.DesiredSize.Height * scale;
-        var monitor = MonitorFromRect(anchor);
-        double cx = (anchor.Left + anchor.Right) / 2.0, cy = (anchor.Top + anchor.Bottom) / 2.0;
-        double gap = 2 * scale, x, y;
-        switch (edge)
-        {
-            case DockEdge.Left:
-                x = anchor.Right + gap;
-                y = cy - h / 2;
-                break;
-            case DockEdge.Right:
-                x = anchor.Left - w - gap;
-                y = cy - h / 2;
-                break;
-            default:
-                x = cx - w / 2;
-                y = anchor.Top - h - gap;
-                break;
-        }
-        x = Math.Clamp(x, monitor.Left, Math.Max(monitor.Left, monitor.Right - w));
-        y = Math.Clamp(y, monitor.Top, Math.Max(monitor.Top, monitor.Bottom - h));
-        Left = -32000; // off screen until SourceInitialized moves it
-        Top = -32000;
+	private nint _hwnd;
 
-        _outsideClickWatch.Tick += (_, _) => CloseOnOutsideClick();
-        SourceInitialized += (_, _) =>
-        {
-            _hwnd = new WindowInteropHelper(this).Handle;
-            MakeToolWindow(_hwnd);
-            SetWindowPos(_hwnd, IntPtr.Zero, (int)Math.Round(x), (int)Math.Round(y), 0, 0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        };
-        Loaded += (_, _) => _outsideClickWatch.Start();
-    }
+	private bool _closed;
 
-    bool _byOutsideClick;
+	private bool _byOutsideClick;
 
-    public DockItem Item => _item;
+	public DockItem Item => _item;
 
-    public new void Close()
-    {
-        if (_closed) return;
-        _closed = true;
-        _outsideClickWatch.Stop();
-        base.Close();
-    }
+	public StackWindow(DockItem item, RECT anchor, double scale, DockEdge edge, Action<bool> closed)
+	{
+		StackWindow stackWindow = this;
+		_item = item;
+		base.Closed += delegate
+		{
+			closed(stackWindow._byOutsideClick);
+		};
+		base.WindowStyle = WindowStyle.None;
+		base.AllowsTransparency = true;
+		base.Background = Brushes.Transparent;
+		base.ShowInTaskbar = false;
+		base.ShowActivated = false;
+		base.ResizeMode = ResizeMode.NoResize;
+		base.Topmost = true;
+		base.SizeToContent = SizeToContent.WidthAndHeight;
+		base.WindowStartupLocation = WindowStartupLocation.Manual;
+		_root = BuildContent(item);
+		base.Content = new Border
+		{
+			Padding = new Thickness(12.0),
+			Child = _root
+		};
+		FrameworkElement obj = base.Content as FrameworkElement;
+		obj.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+		double num = obj.DesiredSize.Width * scale;
+		double num2 = obj.DesiredSize.Height * scale;
+		RECT rECT = MonitorFromRect(anchor);
+		double num3 = (double)(anchor.Left + anchor.Right) / 2.0;
+		double num4 = (double)(anchor.Top + anchor.Bottom) / 2.0;
+		double num5 = 2.0 * scale;
+		double x;
+		double y;
+		switch (edge)
+		{
+		case DockEdge.Left:
+			x = (double)anchor.Right + num5;
+			y = num4 - num2 / 2.0;
+			break;
+		case DockEdge.Right:
+			x = (double)anchor.Left - num - num5;
+			y = num4 - num2 / 2.0;
+			break;
+		default:
+			x = num3 - num / 2.0;
+			y = (double)anchor.Top - num2 - num5;
+			break;
+		}
+		x = Math.Clamp(x, rECT.Left, Math.Max(rECT.Left, (double)rECT.Right - num));
+		y = Math.Clamp(y, rECT.Top, Math.Max(rECT.Top, (double)rECT.Bottom - num2));
+		base.Left = -32000.0;
+		base.Top = -32000.0;
+		_outsideClickWatch.Tick += delegate
+		{
+			stackWindow.CloseOnOutsideClick();
+		};
+		base.SourceInitialized += delegate
+		{
+			stackWindow._hwnd = new WindowInteropHelper(stackWindow).Handle;
+			NativeMethods.MakeToolWindow(stackWindow._hwnd);
+			NativeMethods.SetWindowPos(stackWindow._hwnd, IntPtr.Zero, (int)Math.Round(x), (int)Math.Round(y), 0, 0, 21u);
+		};
+		base.Loaded += delegate
+		{
+			stackWindow._outsideClickWatch.Start();
+		};
+	}
 
-    static RECT MonitorFromRect(RECT r)
-    {
-        var monitor = MonitorFromPoint(new POINT { X = (r.Left + r.Right) / 2, Y = (r.Top + r.Bottom) / 2 }, MONITOR_DEFAULTTOPRIMARY);
-        var info = new MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>() };
-        return GetMonitorInfo(monitor, ref info) ? info.rcWork : r;
-    }
+	public new void Close()
+	{
+		if (!_closed)
+		{
+			_closed = true;
+			_outsideClickWatch.Stop();
+			base.Close();
+		}
+	}
 
-    void CloseOnOutsideClick()
-    {
-        if (_closed) return;
-        bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0
-                    || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0
-                    || (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
-        if (!down || !GetCursorPos(out var p) || !GetWindowRect(_hwnd, out var r)) return;
-        if (p.X >= r.Left && p.X <= r.Right && p.Y >= r.Top && p.Y <= r.Bottom) return;
-        _byOutsideClick = true;
-        Close();
-    }
+	private static RECT MonitorFromRect(RECT r)
+	{
+		nint hMonitor = NativeMethods.MonitorFromPoint(new POINT
+		{
+			X = (r.Left + r.Right) / 2,
+			Y = (r.Top + r.Bottom) / 2
+		}, 1u);
+		MONITORINFO info = new MONITORINFO
+		{
+			cbSize = Marshal.SizeOf<MONITORINFO>()
+		};
+		if (!NativeMethods.GetMonitorInfo(hMonitor, ref info))
+		{
+			return r;
+		}
+		return info.rcWork;
+	}
 
-    FrameworkElement BuildContent(DockItem item)
-    {
-        bool dark = Theme.IsDark;
-        var text = new SolidColorBrush(dark ? Color.FromRgb(0xF5, 0xF5, 0xF7) : Color.FromRgb(0x1D, 0x1D, 0x1F));
-        var subtle = new SolidColorBrush(dark ? Color.FromRgb(0xB4, 0xB4, 0xB8) : Color.FromRgb(0x5C, 0x5C, 0x60));
-        var hover = new SolidColorBrush(dark ? Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x1F, 0x00, 0x00, 0x00));
-        var font = new FontFamily("Segoe UI Variable Text, Segoe UI");
+	private void CloseOnOutsideClick()
+	{
+		if (!_closed && ((NativeMethods.GetAsyncKeyState(1) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(2) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(4) & 0x8000) != 0) && NativeMethods.GetCursorPos(out var point) && NativeMethods.GetWindowRect(_hwnd, out var rect) && (point.X < rect.Left || point.X > rect.Right || point.Y < rect.Top || point.Y > rect.Bottom))
+		{
+			_byOutsideClick = true;
+			Close();
+		}
+	}
 
-        var entries = ReadEntries(Environment.ExpandEnvironmentVariables(item.Target));
-        var panel = new StackPanel { Orientation = Orientation.Vertical };
-        if (entries.Count == 0)
-        {
-            panel.Children.Add(new TextBlock
-            {
-                Text = Loc.T("This folder is empty"),
-                Foreground = subtle,
-                FontFamily = font,
-                FontSize = 13,
-                Margin = new Thickness(24, 20, 24, 20),
-            });
-        }
-        else
-        {
-            var grid = new UniformGrid { Columns = Math.Min(4, entries.Count), Margin = new Thickness(8, 8, 8, 2) };
-            foreach (var path in entries) grid.Children.Add(Tile(path, text, hover, font));
-            panel.Children.Add(grid);
-        }
+	private FrameworkElement BuildContent(DockItem item)
+	{
+		bool isDark = Theme.IsDark;
+		SolidColorBrush text = new SolidColorBrush(isDark ? Color.FromRgb(245, 245, 247) : Color.FromRgb(29, 29, 31));
+		SolidColorBrush subtle = new SolidColorBrush(isDark ? Color.FromRgb(180, 180, 184) : Color.FromRgb(92, 92, 96));
+		SolidColorBrush hover = new SolidColorBrush(isDark ? Color.FromArgb(46, byte.MaxValue, byte.MaxValue, byte.MaxValue) : Color.FromArgb(31, 0, 0, 0));
+		FontFamily fontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
+		List<string> list = ReadEntries(Environment.ExpandEnvironmentVariables(item.Target));
+		StackPanel stackPanel = new StackPanel
+		{
+			Orientation = Orientation.Vertical
+		};
+		if (list.Count == 0)
+		{
+			stackPanel.Children.Add(new TextBlock
+			{
+				Text = Loc.T("This folder is empty"),
+				Foreground = subtle,
+				FontFamily = fontFamily,
+				FontSize = 13.0,
+				Margin = new Thickness(24.0, 20.0, 24.0, 20.0)
+			});
+		}
+		else
+		{
+			UniformGrid uniformGrid = new UniformGrid
+			{
+				Columns = Math.Min(4, list.Count),
+				Margin = new Thickness(8.0, 8.0, 8.0, 2.0)
+			};
+			foreach (string item2 in list)
+			{
+				uniformGrid.Children.Add(Tile(item2, text, hover, fontFamily));
+			}
+			stackPanel.Children.Add(uniformGrid);
+		}
+		TextBlock open = new TextBlock
+		{
+			Text = Loc.T("Open \"{0}\" in File Explorer", item.Name),
+			Foreground = subtle,
+			FontFamily = fontFamily,
+			FontSize = 12.0,
+			Margin = new Thickness(0.0, 6.0, 0.0, 8.0),
+			HorizontalAlignment = HorizontalAlignment.Center,
+			Cursor = Cursors.Hand
+		};
+		open.MouseEnter += delegate
+		{
+			open.Foreground = text;
+		};
+		open.MouseLeave += delegate
+		{
+			open.Foreground = subtle;
+		};
+		open.MouseLeftButtonUp += delegate
+		{
+			Open(Environment.ExpandEnvironmentVariables(item.Target));
+		};
+		stackPanel.Children.Add(open);
+		return new Border
+		{
+			CornerRadius = new CornerRadius(14.0),
+			Background = new SolidColorBrush(isDark ? Color.FromArgb(238, 38, 38, 40) : Color.FromArgb(240, 243, 243, 245)),
+			BorderBrush = new SolidColorBrush(isDark ? Color.FromArgb(64, byte.MaxValue, byte.MaxValue, byte.MaxValue) : Color.FromArgb(38, 0, 0, 0)),
+			BorderThickness = new Thickness(1.0),
+			Effect = new DropShadowEffect
+			{
+				BlurRadius = 18.0,
+				ShadowDepth = 3.0,
+				Opacity = 0.32,
+				Direction = 270.0
+			},
+			Child = stackPanel
+		};
+	}
 
-        var open = new TextBlock
-        {
-            Text = Loc.T("Open \"{0}\" in File Explorer", item.Name),
-            Foreground = subtle,
-            FontFamily = font,
-            FontSize = 12,
-            Margin = new Thickness(0, 6, 0, 8),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Cursor = Cursors.Hand,
-        };
-        open.MouseEnter += (_, _) => open.Foreground = text;
-        open.MouseLeave += (_, _) => open.Foreground = subtle;
-        open.MouseLeftButtonUp += (_, _) => Open(Environment.ExpandEnvironmentVariables(item.Target));
-        panel.Children.Add(open);
+	private FrameworkElement Tile(string path, Brush text, Brush hover, FontFamily font)
+	{
+		Image image = new Image
+		{
+			Source = ShellItems.Icon(path),
+			Width = 56.0,
+			Height = 56.0,
+			Margin = new Thickness(0.0, 4.0, 0.0, 4.0)
+		};
+		RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+		TextBlock element = new TextBlock
+		{
+			Text = Path.GetFileName(path),
+			Foreground = text,
+			FontFamily = font,
+			FontSize = 11.5,
+			TextAlignment = TextAlignment.Center,
+			TextWrapping = TextWrapping.Wrap,
+			TextTrimming = TextTrimming.CharacterEllipsis,
+			MaxHeight = 32.0
+		};
+		StackPanel stackPanel = new StackPanel
+		{
+			Width = 84.0,
+			Margin = new Thickness(6.0, 6.0, 6.0, 6.0)
+		};
+		stackPanel.Children.Add(image);
+		stackPanel.Children.Add(element);
+		Border tile = new Border
+		{
+			CornerRadius = new CornerRadius(8.0),
+			Background = Brushes.Transparent,
+			Child = stackPanel,
+			Cursor = Cursors.Hand,
+			ToolTip = path
+		};
+		tile.MouseEnter += delegate
+		{
+			tile.Background = hover;
+		};
+		tile.MouseLeave += delegate
+		{
+			tile.Background = Brushes.Transparent;
+		};
+		tile.MouseLeftButtonUp += delegate
+		{
+			Open(path);
+			Close();
+		};
+		return tile;
+	}
 
-        return new Border
-        {
-            CornerRadius = new CornerRadius(14),
-            Background = new SolidColorBrush(dark ? Color.FromArgb(0xEE, 0x26, 0x26, 0x28) : Color.FromArgb(0xF0, 0xF3, 0xF3, 0xF5)),
-            BorderBrush = new SolidColorBrush(dark ? Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x26, 0x00, 0x00, 0x00)),
-            BorderThickness = new Thickness(1),
-            Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 18, ShadowDepth = 3, Opacity = 0.32, Direction = 270 },
-            Child = panel,
-        };
-    }
+	private static List<string> ReadEntries(string folder)
+	{
+		try
+		{
+			return (from e in (from e in new DirectoryInfo(folder).EnumerateFileSystemInfos()
+					where (e.Attributes & (FileAttributes.Hidden | FileAttributes.System)) == 0
+					orderby e.LastWriteTimeUtc descending
+					select e).Take(12)
+				select e.FullName).ToList();
+		}
+		catch (Exception ex)
+		{
+			Log.Error(ex, "Reading " + folder);
+			return new List<string>();
+		}
+	}
 
-    FrameworkElement Tile(string path, Brush text, Brush hover, FontFamily font)
-    {
-        var image = new Image { Source = ShellItems.Icon(path), Width = 56, Height = 56, Margin = new Thickness(0, 4, 0, 4) };
-        RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
-        var name = new TextBlock
-        {
-            Text = Path.GetFileName(path),
-            Foreground = text,
-            FontFamily = font,
-            FontSize = 11.5,
-            TextAlignment = TextAlignment.Center,
-            TextWrapping = TextWrapping.Wrap,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxHeight = 32,
-        };
-        var stack = new StackPanel { Width = TileWidth - 12, Margin = new Thickness(6, 6, 6, 6) };
-        stack.Children.Add(image);
-        stack.Children.Add(name);
-        var tile = new Border { CornerRadius = new CornerRadius(8), Background = Brushes.Transparent, Child = stack, Cursor = Cursors.Hand, ToolTip = path };
-        tile.MouseEnter += (_, _) => tile.Background = hover;
-        tile.MouseLeave += (_, _) => tile.Background = Brushes.Transparent;
-        tile.MouseLeftButtonUp += (_, _) =>
-        {
-            Open(path);
-            Close();
-        };
-        return tile;
-    }
-
-    /// <summary>The newest files and folders of a folder, skipping hidden and system ones.</summary>
-    static List<string> ReadEntries(string folder)
-    {
-        try
-        {
-            return new DirectoryInfo(folder).EnumerateFileSystemInfos()
-                .Where(e => (e.Attributes & (FileAttributes.Hidden | FileAttributes.System)) == 0)
-                .OrderByDescending(e => e.LastWriteTimeUtc)
-                .Take(MaxItems)
-                .Select(e => e.FullName)
-                .ToList();
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, $"Reading {folder}");
-            return [];
-        }
-    }
-
-    static void Open(string path)
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, $"Opening {path}");
-        }
-    }
+	private static void Open(string path)
+	{
+		try
+		{
+			Process.Start(new ProcessStartInfo(path)
+			{
+				UseShellExecute = true
+			})?.Dispose();
+		}
+		catch (Exception ex)
+		{
+			Log.Error(ex, "Opening " + path);
+		}
+	}
 }

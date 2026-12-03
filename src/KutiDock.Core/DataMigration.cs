@@ -1,24 +1,41 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+
 namespace KutiDock.Core;
 
-/// <summary>Kutay Dock → Kuti Dock: eski %APPDATA%\KutayDock dosyalarını yeni klasöre kopyalar (eskiler silinmez).</summary>
 public static class DataMigration
 {
-    /// <summary>Taşınan dosyalar: ayarlar, Cursor oturumu (DPAPI ile şifreli, olduğu gibi kopyalanır), görev çubuğu işareti.</summary>
-    public static readonly string[] Files = { "ayarlar.json", "cursor-oturum.bin", "gorev-cubugu.json" };
+	public static readonly string[] Files = new string[3] { "ayarlar.json", "cursor-oturum.bin", "gorev-cubugu.json" };
 
-    /// <summary>Yeni klasörde olmayan dosyaları kopyalar; kopyalanan dosya adlarını döner (içerik asla okunmaz/yazdırılmaz).</summary>
-    public static List<string> Run(string oldDir, string newDir)
-    {
-        var copied = new List<string>();
-        if (!Directory.Exists(oldDir)) return copied;
-        Directory.CreateDirectory(newDir);
-        foreach (var f in Files)
-        {
-            var src = Path.Combine(oldDir, f);
-            var dst = Path.Combine(newDir, f);
-            if (!File.Exists(src) || File.Exists(dst)) continue;
-            try { File.Copy(src, dst); copied.Add(f); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-        }
-        return copied;
-    }
+	public static List<string> Run(string oldDir, string newDir)
+	{
+		List<string> list = new List<string>();
+		if (!Directory.Exists(oldDir))
+		{
+			return list;
+		}
+		Directory.CreateDirectory(newDir);
+		string[] files = Files;
+		foreach (string text in files)
+		{
+			string text2 = Path.Combine(oldDir, text);
+			string text3 = Path.Combine(newDir, text);
+			if (File.Exists(text2) && !File.Exists(text3))
+			{
+				try
+				{
+					File.Copy(text2, text3);
+					list.Add(text);
+				}
+				catch (IOException)
+				{
+				}
+				catch (UnauthorizedAccessException)
+				{
+				}
+			}
+		}
+		return list;
+	}
 }

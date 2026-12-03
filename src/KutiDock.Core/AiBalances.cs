@@ -4,127 +4,203 @@ using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 
-namespace KutiDock.Core
+namespace KutiDock.Core;
+
+public static class AiBalances
 {
-    /// <summary>Limit panelindeki ek sağlayıcılar (1.6.15). Yalnızca resmi API'ler ve Kutay'ın API anahtarları kullanılır.</summary>
-    public enum AiProvider { AllModels, OpenRouter, Kimi, Gemini }
+	public static readonly TimeSpan RefreshEvery = TimeSpan.FromMinutes(10.0);
 
-    /// <summary>Bir sağlayıcının son okunan durumu. Value null = değer yok (anahtar yok, API yok ya da okunamadı).</summary>
-    public sealed record AiBalance(AiProvider Provider, double? Value, DateTimeOffset? UpdatedAt, string Note);
+	public static readonly TimeSpan PanelMinGap = TimeSpan.FromSeconds(30.0);
 
-    public static class AiBalances
-    {
-        public static readonly TimeSpan RefreshEvery = TimeSpan.FromMinutes(10);
-        /// <summary>Panel her açılışta yeniler; art arda açılışlarda en çok 30 sn'de bir.</summary>
-        public static readonly TimeSpan PanelMinGap = TimeSpan.FromSeconds(30);
+	public static readonly AiProvider[] Order = new AiProvider[4]
+	{
+		AiProvider.AllModels,
+		AiProvider.OpenRouter,
+		AiProvider.Kimi,
+		AiProvider.Gemini
+	};
 
-        public static readonly AiProvider[] Order = { AiProvider.AllModels, AiProvider.OpenRouter, AiProvider.Kimi, AiProvider.Gemini };
+	public const string KimiBalanceUrl = "https://api.moonshot.ai/v1/users/me/balance";
 
-        public static string Name(AiProvider p) => p switch
-        {
-            AiProvider.AllModels => "AllModels",
-            AiProvider.OpenRouter => "OpenRouter",
-            AiProvider.Kimi => "Kimi (Moonshot)",
-            _ => "Gemini",
-        };
+	public const string AllModelsBalanceUrl = "https://api.allmodels.io/account/balance";
 
-        /// <summary>Kullanıcının bakiyeyi kendi gördüğü sayfa (panelde "Sayfayı aç").</summary>
-        public static string PageUrl(AiProvider p) => p switch
-        {
-            AiProvider.AllModels => "https://dash.allmodels.io/overview",
-            AiProvider.OpenRouter => "https://openrouter.ai/settings/credits",
-            AiProvider.Kimi => "https://platform.kimi.ai/console/account",
-            _ => "https://gemini.google.com/usage",
-        };
+	public const string OpenRouterCreditsUrl = "https://openrouter.ai/api/v1/credits";
 
-        /// <summary>Anahtar dosyasındaki ad. Gemini uygulama limiti için resmi API yok, anahtarı da yok.</summary>
-        public static string KeyName(AiProvider p) => p switch
-        {
-            AiProvider.AllModels => "allmodels",
-            AiProvider.OpenRouter => "openrouter",
-            AiProvider.Kimi => "moonshot",
-            _ => null,
-        };
+	public const string OpenRouterKeyUrl = "https://openrouter.ai/api/v1/key";
 
-        public const string KimiBalanceUrl = "https://api.moonshot.ai/v1/users/me/balance";
-        public const string AllModelsBalanceUrl = "https://api.allmodels.io/account/balance";
-        /// <summary>Hesabın toplam kalan kredisi (sayfadaki "Total available"); OpenRouter'da management anahtarı ister.</summary>
-        public const string OpenRouterCreditsUrl = "https://openrouter.ai/api/v1/credits";
-        /// <summary>Normal anahtarla: yalnızca bu anahtarın limit_remaining değeri (anahtara limit konmadıysa null).</summary>
-        public const string OpenRouterKeyUrl = "https://openrouter.ai/api/v1/key";
+	public const string GeminiNote = "Resmi API yok · 5 saatte bir yenilenir, haftalık limit var";
 
-        public const string GeminiNote = "Resmi API yok · 5 saatte bir yenilenir, haftalık limit var";
+	public static string Name(AiProvider p)
+	{
+		return p switch
+		{
+			AiProvider.AllModels => "AllModels", 
+			AiProvider.OpenRouter => "OpenRouter", 
+			AiProvider.Kimi => "Kimi (Moonshot)", 
+			_ => "Gemini", 
+		};
+	}
 
-        static JsonElement Root(string json) => JsonDocument.Parse(json).RootElement;
+	public static string PageUrl(AiProvider p)
+	{
+		return p switch
+		{
+			AiProvider.AllModels => "https://dash.allmodels.io/overview", 
+			AiProvider.OpenRouter => "https://openrouter.ai/settings/credits", 
+			AiProvider.Kimi => "https://platform.kimi.ai/console/account", 
+			_ => "https://gemini.google.com/usage", 
+		};
+	}
 
-        static double? Num(JsonElement o, string name) =>
-            o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+	public static string KeyName(AiProvider p)
+	{
+		return p switch
+		{
+			AiProvider.AllModels => "allmodels", 
+			AiProvider.OpenRouter => "openrouter", 
+			AiProvider.Kimi => "moonshot", 
+			_ => null, 
+		};
+	}
 
-        /// <summary>Moonshot: {"data":{"available_balance":4.94,...}}</summary>
-        public static double? ParseKimi(string json)
-        {
-            var r = Root(json);
-            return r.TryGetProperty("data", out var d) ? Num(d, "available_balance") : null;
-        }
+	private static JsonElement Root(string json)
+	{
+		return JsonDocument.Parse(json).RootElement;
+	}
 
-        /// <summary>AllModels /account/balance: paid_balance_usd; yoksa spendable_paid_credits / 1e6 (1 kredi = $0.000001).</summary>
-        public static double? ParseAllModels(string json)
-        {
-            var r = Root(json);
-            if (Num(r, "paid_balance_usd") is { } usd) return usd;
-            return Num(r, "spendable_paid_credits") is { } c ? c / 1_000_000d : null;
-        }
+	private static double? Num(JsonElement o, string name)
+	{
+		if (o.ValueKind != JsonValueKind.Object || !o.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.Number)
+		{
+			return null;
+		}
+		return value.GetDouble();
+	}
 
-        /// <summary>OpenRouter /credits: total_credits - total_usage (sayfadaki "Total available").</summary>
-        public static double? ParseOpenRouterCredits(string json)
-        {
-            var r = Root(json);
-            if (!r.TryGetProperty("data", out var d)) return null;
-            return Num(d, "total_credits") is { } t && Num(d, "total_usage") is { } u ? Math.Round(t - u, 6) : null;
-        }
+	public static double? ParseKimi(string json)
+	{
+		if (!Root(json).TryGetProperty("data", out var value))
+		{
+			return null;
+		}
+		return Num(value, "available_balance");
+	}
 
-        /// <summary>OpenRouter /key: data.limit_remaining (limitsiz anahtarda null).</summary>
-        public static double? ParseOpenRouterKey(string json)
-        {
-            var r = Root(json);
-            return r.TryGetProperty("data", out var d) ? Num(d, "limit_remaining") : null;
-        }
+	public static double? ParseAllModels(string json)
+	{
+		JsonElement o = Root(json);
+		double? num = Num(o, "paid_balance_usd");
+		if (num.HasValue)
+		{
+			return num.GetValueOrDefault();
+		}
+		num = Num(o, "spendable_paid_credits");
+		if (num.HasValue)
+		{
+			double valueOrDefault = num.GetValueOrDefault();
+			return valueOrDefault / 1000000.0;
+		}
+		return null;
+	}
 
-        public static string Money(double? v) => v is { } x ? "$" + x.ToString("0.00", CultureInfo.InvariantCulture) : "—";
+	public static double? ParseOpenRouterCredits(string json)
+	{
+		if (!Root(json).TryGetProperty("data", out var value))
+		{
+			return null;
+		}
+		double? num = Num(value, "total_credits");
+		if (num.HasValue)
+		{
+			double valueOrDefault = num.GetValueOrDefault();
+			num = Num(value, "total_usage");
+			if (num.HasValue)
+			{
+				double valueOrDefault2 = num.GetValueOrDefault();
+				return Math.Round(valueOrDefault - valueOrDefault2, 6);
+			}
+		}
+		return null;
+	}
 
-        /// <summary>Alt satır: "güncellendi 13:42" / not.</summary>
-        public static string Status(AiBalance b, DateTimeOffset now)
-        {
-            if (b == null) return "okunuyor…";
-            var parts = new List<string>();
-            if (b.UpdatedAt is { } at) parts.Add("güncellendi " + at.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture));
-            if (!string.IsNullOrEmpty(b.Note)) parts.Add(b.Note);
-            return parts.Count == 0 ? "—" : string.Join(" · ", parts);
-        }
+	public static double? ParseOpenRouterKey(string json)
+	{
+		if (!Root(json).TryGetProperty("data", out var value))
+		{
+			return null;
+		}
+		return Num(value, "limit_remaining");
+	}
 
-        // ---- Anahtar dosyası (düz metin hali; uygulama DPAPI ile şifreler) ----
+	public static string Money(double? v)
+	{
+		if (!v.HasValue)
+		{
+			return "—";
+		}
+		return "$" + v.GetValueOrDefault().ToString("0.00", CultureInfo.InvariantCulture);
+	}
 
-        /// <summary>{"openrouter":"...","allmodels":"...","moonshot":"..."}: bilinmeyen adlar ve boş değerler atılır.</summary>
-        public static Dictionary<string, string> ParseKeys(string json)
-        {
-            var known = Order.Select(KeyName).Where(n => n != null).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var res = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var r = Root(json);
-            if (r.ValueKind != JsonValueKind.Object) return res;
-            foreach (var p in r.EnumerateObject())
-                if (known.Contains(p.Name) && p.Value.ValueKind == JsonValueKind.String && p.Value.GetString()?.Trim() is { Length: > 0 } v)
-                    res[p.Name.ToLowerInvariant()] = v;
-            return res;
-        }
+	public static string Status(AiBalance b, DateTimeOffset now)
+	{
+		if (b == null)
+		{
+			return "okunuyor…";
+		}
+		List<string> list = new List<string>();
+		DateTimeOffset? updatedAt = b.UpdatedAt;
+		if (updatedAt.HasValue)
+		{
+			list.Add("güncellendi " + updatedAt.GetValueOrDefault().ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture));
+		}
+		if (!string.IsNullOrEmpty(b.Note))
+		{
+			list.Add(b.Note);
+		}
+		if (list.Count != 0)
+		{
+			return string.Join(" · ", list);
+		}
+		return "—";
+	}
 
-        /// <summary>Yeni gelenler eskilerin üstüne yazar; eskide olup yenide olmayanlar kalır.</summary>
-        public static Dictionary<string, string> Merge(IDictionary<string, string> old, IDictionary<string, string> incoming)
-        {
-            var res = new Dictionary<string, string>(old ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
-            foreach (var kv in incoming ?? new Dictionary<string, string>()) res[kv.Key] = kv.Value;
-            return res;
-        }
+	public static Dictionary<string, string> ParseKeys(string json)
+	{
+		HashSet<string> hashSet = (from n in Order.Select(KeyName)
+			where n != null
+			select n).ToHashSet<string>(StringComparer.OrdinalIgnoreCase);
+		Dictionary<string, string> dictionary = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+		JsonElement jsonElement = Root(json);
+		if (jsonElement.ValueKind != JsonValueKind.Object)
+		{
+			return dictionary;
+		}
+		foreach (JsonProperty item in jsonElement.EnumerateObject())
+		{
+			if (hashSet.Contains(item.Name) && item.Value.ValueKind == JsonValueKind.String)
+			{
+				string text = item.Value.GetString()?.Trim();
+				if (text != null && text.Length > 0)
+				{
+					dictionary[item.Name.ToLowerInvariant()] = text;
+				}
+			}
+		}
+		return dictionary;
+	}
 
-        public static string SerializeKeys(IDictionary<string, string> keys) => JsonSerializer.Serialize(keys);
-    }
+	public static Dictionary<string, string> Merge(IDictionary<string, string> old, IDictionary<string, string> incoming)
+	{
+		Dictionary<string, string> dictionary = new Dictionary<string, string>(old ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
+		foreach (KeyValuePair<string, string> item in incoming ?? new Dictionary<string, string>())
+		{
+			dictionary[item.Key] = item.Value;
+		}
+		return dictionary;
+	}
+
+	public static string SerializeKeys(IDictionary<string, string> keys)
+	{
+		return JsonSerializer.Serialize(keys);
+	}
 }

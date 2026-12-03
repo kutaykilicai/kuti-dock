@@ -1,53 +1,93 @@
-// Gravitone kaynak kodu (https://github.com/lupanostefano/Gravitone), Copyright (c) 2026 Stefano Lupano, MIT Lisansı.
-// Kuti Dock için uyarlandı (ad, veri klasörü, Türkçe arayüz, Kuti widget entegrasyonu). Lisans: LICENSE-Gravitone.txt
-using static KutiDock.Mac.Interop.NativeMethods;
+using System;
+using System.Collections.Generic;
+using KutiDock.Mac.Interop;
 
 namespace KutiDock.Mac.Core;
 
 internal static class WindowActions
 {
-    const int SC_MAXIMIZE = 0xF030;
-    const int SC_RESTORE = 0xF120;
+	private const int SC_MAXIMIZE = 61488;
 
-    /// <summary>Restores (if minimized) and brings a window to the front.</summary>
-    public static void Activate(IntPtr hwnd)
-    {
-        if (IsIconic(hwnd)) ShowWindowAsync(hwnd, SW_RESTORE);
-        // Allowed because the click on the dock was the last input; the fallback covers the rest.
-        if (!SetForegroundWindow(hwnd)) SwitchToThisWindow(hwnd, true);
-    }
+	private const int SC_RESTORE = 61728;
 
-    /// <summary>Minimizes through the window's own system command, so the app sees it and animates.</summary>
-    public static void Minimize(IntPtr hwnd) => PostMessage(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, IntPtr.Zero);
+	public static void Activate(nint hwnd)
+	{
+		if (NativeMethods.IsIconic(hwnd))
+		{
+			NativeMethods.ShowWindowAsync(hwnd, 9);
+		}
+		if (!NativeMethods.SetForegroundWindow(hwnd))
+		{
+			NativeMethods.SwitchToThisWindow(hwnd, altTab: true);
+		}
+	}
 
-    /// <summary>Büyütülmüş pencereyi eski boyutuna döndürür, değilse büyütür.</summary>
-    public static void ToggleMaximize(IntPtr hwnd)
-    {
-        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return;
-        PostMessage(hwnd, WM_SYSCOMMAND, IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, IntPtr.Zero);
-    }
+	public static void Minimize(nint hwnd)
+	{
+		NativeMethods.PostMessage(hwnd, 274, 61472, IntPtr.Zero);
+	}
 
-    /// <summary>Asks the window to close, exactly like its close button.</summary>
-    public static void Close(IntPtr hwnd) => PostMessage(hwnd, WM_SYSCOMMAND, SC_CLOSE, IntPtr.Zero);
+	public static void ToggleMaximize(nint hwnd)
+	{
+		if (hwnd != IntPtr.Zero && NativeMethods.IsWindow(hwnd))
+		{
+			NativeMethods.PostMessage(hwnd, 274, NativeMethods.IsZoomed(hwnd) ? 61728 : 61488, IntPtr.Zero);
+		}
+	}
 
-    /// <summary>Hedef pencerenin ait olduğu (veya diğer) uygulamanın görünür ana pencerelerini Z sırasıyla döndürür.</summary>
-    public static List<IntPtr> AppWindows(IntPtr target, bool same)
-    {
-        var list = new List<IntPtr>();
-        if (target == IntPtr.Zero || !IsWindow(target)) return list;
-        var me = AppIdentity.FromWindow(target, GetClassName(target));
-        uint own = (uint)Environment.ProcessId;
-        EnumWindows((h, _) =>
-        {
-            if (!IsWindowVisible(h) || GetWindow(h, GW_OWNER) != IntPtr.Zero || GetWindowTextLength(h) == 0) return true;
-            if (((long)GetWindowLongPtr(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0) return true;
-            GetWindowThreadProcessId(h, out uint pid);
-            if (pid == own) return true;
-            var cls = GetClassName(h);
-            if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") return true;
-            if (AppIdentity.FromWindow(h, cls).Matches(me) == same) list.Add(h);
-            return true;
-        }, IntPtr.Zero);
-        return list;
-    }
+	public static void Close(nint hwnd)
+	{
+		NativeMethods.PostMessage(hwnd, 274, 61536, IntPtr.Zero);
+	}
+
+	public static List<nint> AppWindows(nint target, bool same)
+	{
+		List<nint> list = new List<nint>();
+		if (target == IntPtr.Zero || !NativeMethods.IsWindow(target))
+		{
+			return list;
+		}
+		AppIdentity me = AppIdentity.FromWindow(target, NativeMethods.GetClassName(target));
+		uint own = (uint)Environment.ProcessId;
+		NativeMethods.EnumWindows(delegate(nint h, nint _)
+		{
+			if (!NativeMethods.IsWindowVisible(h) || NativeMethods.GetWindow(h, 4u) != IntPtr.Zero || NativeMethods.GetWindowTextLength(h) == 0)
+			{
+				return true;
+			}
+			if (((ulong)NativeMethods.GetWindowLongPtr(h, -20) & 0x80uL) != 0L)
+			{
+				return true;
+			}
+			NativeMethods.GetWindowThreadProcessId(h, out var processId);
+			if (processId == own)
+			{
+				return true;
+			}
+			string className = NativeMethods.GetClassName(h);
+			bool flag;
+			switch (className)
+			{
+			case "Progman":
+			case "WorkerW":
+			case "Shell_TrayWnd":
+			case "Shell_SecondaryTrayWnd":
+				flag = true;
+				break;
+			default:
+				flag = false;
+				break;
+			}
+			if (flag)
+			{
+				return true;
+			}
+			if (AppIdentity.FromWindow(h, className).Matches(me) == same)
+			{
+				list.Add(h);
+			}
+			return true;
+		}, IntPtr.Zero);
+		return list;
+	}
 }

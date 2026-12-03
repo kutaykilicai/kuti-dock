@@ -1,90 +1,147 @@
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Linq;
 using System.Windows.Threading;
 using KutiDock.Core;
+using Microsoft.Win32;
 
-namespace KutiDock
+namespace KutiDock;
+
+internal sealed class WallpaperGuard
 {
-    /// <summary>
-    /// 1.6.17: Lively duvar kağıtları kaybolursa (dock yeniden başlaması, ekran/çözünürlük değişikliği, oyun kapanışı)
-    /// LivelyGeriYukle.ps1 -Mod Kontrol'ü pencere açmadan çalıştırır. Kontroller hafiftir (süreç listesi + küçük JSON);
-    /// tam ekran oyun/uygulama ön plandayken hiçbir şey yapılmaz. Betik yolu: dock klasörünün kardeşi LivelyGeriYukle\.
-    /// </summary>
-    internal sealed class WallpaperGuard
-    {
-        static readonly string Layout = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Lively Wallpaper", "WallpaperLayout.json");
-        static string Script => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "LivelyGeriYukle", "LivelyGeriYukle.ps1"));
+	private static readonly string Layout = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Lively Wallpaper", "WallpaperLayout.json");
 
-        readonly DispatcherTimer _periodic, _once;
-        DateTime? _lastRun;
+	private readonly DispatcherTimer _periodic;
 
-        public WallpaperGuard(Dispatcher d)
-        {
-            _periodic = new DispatcherTimer(WallpaperGuardPolicy.Periodic, DispatcherPriority.Background, (_, _) => Check("periyodik"), d);
-            _once = new DispatcherTimer(DispatcherPriority.Background, d);
-            _once.Tick += (_, _) => { _once.Stop(); Check(_reason); };
-        }
+	private readonly DispatcherTimer _once;
 
-        string _reason = "açılış";
+	private DateTime? _lastRun;
 
-        public void Start()
-        {
-            Schedule(WallpaperGuardPolicy.AfterDockStart, "dock açılışı");
-            _periodic.Start();
-            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Wake("ekran değişikliği");
-            // 1.6.23: uykudan dönüşte de kısa gecikmeyle bakılır (ekran açılması Mac dock'tan Wake ile gelir).
-            Microsoft.Win32.SystemEvents.PowerModeChanged += (_, e) => { if (e.Mode == Microsoft.Win32.PowerModes.Resume) Wake("uyanış"); };
-        }
+	private string _reason = "açılış";
 
-        /// <summary>Uyanış/ekran olayı: <see cref="WallpaperGuardPolicy.AfterDisplayChange"/> sonra kontrol (herhangi bir iş parçacığından).</summary>
-        public void Wake(string reason) =>
-            _once.Dispatcher.BeginInvoke(new Action(() => Schedule(WallpaperGuardPolicy.AfterDisplayChange, reason)));
+	private static string Script => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "LivelyGeriYukle", "LivelyGeriYukle.ps1"));
 
-        void Schedule(TimeSpan after, string reason)
-        {
-            _reason = reason; _once.Stop(); _once.Interval = after; _once.Start();
-        }
+	public WallpaperGuard(Dispatcher d)
+	{
+		_periodic = new DispatcherTimer(WallpaperGuardPolicy.Periodic, DispatcherPriority.Background, delegate
+		{
+			Check("periyodik");
+		}, d);
+		_once = new DispatcherTimer(DispatcherPriority.Background, d);
+		_once.Tick += delegate
+		{
+			_once.Stop();
+			Check(_reason);
+		};
+	}
 
-        void Check(string reason)
-        {
-            try
-            {
-                bool lively = Process.GetProcessesByName("Lively").Length > 0;
-                if (!lively) return;
-                int players = 0;
-                foreach (var p in Process.GetProcessesByName("mpv"))
-                {
-                    try { if (p.MainModule?.FileName?.Contains("Lively Wallpaper", StringComparison.OrdinalIgnoreCase) == true) players++; }
-                    catch (Exception) { players++; } // yol okunamadıysa Lively'nin sayılır: gereksiz yeniden başlatmaktansa
-                    finally { p.Dispose(); }
-                }
-                int? count = null;
-                try { count = File.Exists(Layout) ? WallpaperGuardPolicy.LayoutCount(File.ReadAllText(Layout)) : null; } catch (Exception) { }
-                var fg = Native.GetForegroundWindow();
-                bool fullscreen = fg != IntPtr.Zero && Native.ForegroundIsFullscreenOn(Native.MonitorFromWindow(fg, 2));
-                var script = Script;
-                if (!WallpaperGuardPolicy.ShouldRestore(lively, count, players, fullscreen, File.Exists(script), _lastRun, DateTime.UtcNow))
-                {
-                    if (WallpaperGuardPolicy.Missing(count, players)) Log($"eksik ama çalıştırılmadı ({reason}; tam ekran={fullscreen}, betik={File.Exists(script)})");
-                    return;
-                }
-                _lastRun = DateTime.UtcNow;
-                Log($"duvar kağıdı eksik ({reason}; düzen={count?.ToString() ?? "?"}, oynatıcı={players}); geri yükleme betiği çalıştırıldı");
-                Process.Start(new ProcessStartInfo("powershell.exe",
-                    $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{script}\" -Mod Kontrol")
-                {
-                    UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(script),
-                })?.Dispose();
-            }
-            catch (Exception ex) { Log("kontrol hatası (" + ex.GetType().Name + ")"); }
-        }
+	public void Start()
+	{
+		Schedule(WallpaperGuardPolicy.AfterDockStart, "dock açılışı");
+		_periodic.Start();
+		SystemEvents.DisplaySettingsChanged += delegate
+		{
+			Wake("ekran değişikliği");
+		};
+		SystemEvents.PowerModeChanged += delegate(object _, PowerModeChangedEventArgs e)
+		{
+			if (e.Mode == PowerModes.Resume)
+			{
+				Wake("uyanış");
+			}
+		};
+	}
 
-        static void Log(string msg)
-        {
-            try { KutiDock.Core.RotatingLog.Append(Path.Combine(Services.DataDir, "hata.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} Duvar kağıdı bekçisi: {msg}\n"); }
-            catch (Exception) { }
-        }
-    }
+	public void Wake(string reason)
+	{
+		_once.Dispatcher.BeginInvoke((Action)delegate
+		{
+			Schedule(WallpaperGuardPolicy.AfterDisplayChange, reason);
+		});
+	}
+
+	private void Schedule(TimeSpan after, string reason)
+	{
+		_reason = reason;
+		_once.Stop();
+		_once.Interval = after;
+		_once.Start();
+	}
+
+	private void Check(string reason)
+	{
+		try
+		{
+			bool flag = Process.GetProcessesByName("Lively").Length != 0;
+			if (!flag)
+			{
+				return;
+			}
+			int num = 0;
+			Process[] processesByName = Process.GetProcessesByName("mpv");
+			foreach (Process process in processesByName)
+			{
+				try
+				{
+					ProcessModule? mainModule = process.MainModule;
+					if (mainModule != null && mainModule.FileName?.Contains("Lively Wallpaper", StringComparison.OrdinalIgnoreCase) == true)
+					{
+						num++;
+					}
+				}
+				catch (Exception)
+				{
+					num++;
+				}
+				finally
+				{
+					process.Dispose();
+				}
+			}
+			int? num2 = null;
+			try
+			{
+				num2 = (File.Exists(Layout) ? WallpaperGuardPolicy.LayoutCount(File.ReadAllText(Layout)) : ((int?)null));
+			}
+			catch (Exception)
+			{
+			}
+			nint foregroundWindow = Native.GetForegroundWindow();
+			bool flag2 = foregroundWindow != IntPtr.Zero && Native.ForegroundIsFullscreenOn(Native.MonitorFromWindow(foregroundWindow, 2u));
+			string script = Script;
+			if (!WallpaperGuardPolicy.ShouldRestore(flag, num2, num, flag2, File.Exists(script), _lastRun, DateTime.UtcNow))
+			{
+				if (WallpaperGuardPolicy.Missing(num2, num))
+				{
+					Log($"eksik ama çalıştırılmadı ({reason}; tam ekran={flag2}, betik={File.Exists(script)})");
+				}
+			}
+			else
+			{
+				_lastRun = DateTime.UtcNow;
+				Log($"duvar kağıdı eksik ({reason}; düzen={num2?.ToString() ?? "?"}, oynatıcı={num}); geri yükleme betiği çalıştırıldı");
+				Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + script + "\" -Mod Kontrol")
+				{
+					UseShellExecute = false,
+					CreateNoWindow = true,
+					WorkingDirectory = Path.GetDirectoryName(script)
+				})?.Dispose();
+			}
+		}
+		catch (Exception ex3)
+		{
+			Log("kontrol hatası (" + ex3.GetType().Name + ")");
+		}
+	}
+
+	private static void Log(string msg)
+	{
+		try
+		{
+			RotatingLog.Append(Path.Combine(Services.DataDir, "hata.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} Duvar kağıdı bekçisi: {msg}\n", 1048576L);
+		}
+		catch (Exception)
+		{
+		}
+	}
 }

@@ -1,195 +1,260 @@
-// Kuti Dock 1.7.9 (özgün kod, MIT © 2026 Kutay Kılıç): üst menü çubuğunun Uygulamalar, Pencereler ve uygulama pencere menüsü sağlayıcıları.
+using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
+using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading.Tasks;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using KutiDock.Core;
 using KutiDock.Mac.Interop;
-using static KutiDock.Mac.Interop.NativeMethods;
 
 namespace KutiDock.Mac.Core;
 
 internal static class MenuBarProviders
 {
-    const int MaxIconCache = 160;
-    static readonly Dictionary<string, ImageSource?> IconCache = new(StringComparer.OrdinalIgnoreCase);
+	private const int MaxIconCache = 160;
 
-    static string PinnedTaskbarDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+	private static readonly Dictionary<string, ImageSource?> IconCache = new Dictionary<string, ImageSource>(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// Sabitlenmiş ve sık kullanılan uygulamaları listeler: Windows görev çubuğu sabitlemeleri + varsa mac-dock.json +
-    /// boşsa DefaultApps adayları. Çalışan pencerelerle eşleşenler işaretlenir.
-    /// </summary>
-    public static List<MenuAppEntry> GetApps(IReadOnlyList<OpenWindow>? openWindows = null)
-    {
-        var pinned = new List<MenuAppEntry>();
-        try
-        {
-            if (Directory.Exists(PinnedTaskbarDir))
-            {
-                foreach (var lnk in Directory.GetFiles(PinnedTaskbarDir, "*.lnk")
-                    .Concat(Directory.GetFiles(PinnedTaskbarDir, "*.url"))
-                    .OrderBy(File.GetCreationTimeUtc))
-                {
-                    pinned.Add(new MenuAppEntry(Path.GetFileNameWithoutExtension(lnk), lnk, Pinned: true));
-                }
-            }
-        }
-        catch (Exception) { }
+	private static string PinnedTaskbarDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar");
 
-        // Mac dock yapılandırmasında ek sabitlenmiş uygulamalar varsa ekle (Start hariç)
-        try
-        {
-            if (File.Exists(DockConfig.FilePath))
-            {
-                var doc = JsonSerializer.Deserialize<DockConfig>(File.ReadAllText(DockConfig.FilePath), new JsonSerializerOptions
-                {
-                    Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() },
-                });
-                if (doc?.Items is { Count: > 0 })
-                {
-                    foreach (var item in doc.Items)
-                    {
-                        if (string.IsNullOrWhiteSpace(item.Target) || MenuBarApps.IsStartTarget(item.Target)) continue;
-                        pinned.Add(new MenuAppEntry(item.Name, item.Target, item.Arguments, Pinned: true));
-                    }
-                }
-            }
-        }
-        catch (Exception) { }
+	public static List<MenuAppEntry> GetApps(IReadOnlyList<OpenWindow>? openWindows = null)
+	{
+		List<MenuAppEntry> list = new List<MenuAppEntry>();
+		try
+		{
+			if (Directory.Exists(PinnedTaskbarDir))
+			{
+				foreach (string item in Directory.GetFiles(PinnedTaskbarDir, "*.lnk").Concat(Directory.GetFiles(PinnedTaskbarDir, "*.url")).OrderBy(File.GetCreationTimeUtc))
+				{
+					list.Add(new MenuAppEntry(Path.GetFileNameWithoutExtension(item), item));
+				}
+			}
+		}
+		catch (Exception)
+		{
+		}
+		try
+		{
+			if (File.Exists(DockConfig.FilePath))
+			{
+				DockConfig dockConfig = JsonSerializer.Deserialize<DockConfig>(File.ReadAllText(DockConfig.FilePath), new JsonSerializerOptions
+				{
+					Converters = { (JsonConverter)new JsonStringEnumConverter() }
+				});
+				List<DockItemConfig> list2 = dockConfig?.Items;
+				if (list2 != null && list2.Count > 0)
+				{
+					foreach (DockItemConfig item2 in dockConfig.Items)
+					{
+						if (!string.IsNullOrWhiteSpace(item2.Target) && !MenuBarApps.IsStartTarget(item2.Target))
+						{
+							list.Add(new MenuAppEntry(item2.Name, item2.Target, item2.Arguments));
+						}
+					}
+				}
+			}
+		}
+		catch (Exception)
+		{
+		}
+		List<MenuAppEntry> list3 = new List<MenuAppEntry>();
+		if (list.Count == 0)
+		{
+			foreach (DockItemConfig item3 in DefaultApps.Discover())
+			{
+				if (!MenuBarApps.IsStartTarget(item3.Target))
+				{
+					list3.Add(new MenuAppEntry(item3.Name, item3.Target, item3.Arguments, Pinned: false));
+				}
+			}
+		}
+		List<string> list4 = new List<string>();
+		if (openWindows != null)
+		{
+			foreach (OpenWindow openWindow in openWindows)
+			{
+				if (!string.IsNullOrWhiteSpace(openWindow.AppKey))
+				{
+					list4.Add(openWindow.AppKey);
+				}
+				if (!string.IsNullOrWhiteSpace(openWindow.AppName))
+				{
+					list4.Add(openWindow.AppName);
+				}
+			}
+		}
+		List<MenuAppEntry> list5 = MenuBarApps.BuildList(list, list3, list4);
+		if (openWindows != null && openWindows.Count > 0)
+		{
+			HashSet<string> hashSet = new HashSet<string>(openWindows.Select((OpenWindow w) => w.AppName), StringComparer.OrdinalIgnoreCase);
+			for (int num = 0; num < list5.Count; num++)
+			{
+				MenuAppEntry menuAppEntry = list5[num];
+				if (!menuAppEntry.Running && hashSet.Contains(menuAppEntry.Name))
+				{
+					list5[num] = menuAppEntry with
+					{
+						Running = true
+					};
+				}
+			}
+		}
+		return list5;
+	}
 
-        var defaults = new List<MenuAppEntry>();
-        if (pinned.Count == 0)
-        {
-            foreach (var d in DefaultApps.Discover())
-            {
-                if (!MenuBarApps.IsStartTarget(d.Target))
-                    defaults.Add(new MenuAppEntry(d.Name, d.Target, d.Arguments, Pinned: false));
-            }
-        }
+	public static ImageSource? IconFor(string? target)
+	{
+		if (string.IsNullOrWhiteSpace(target))
+		{
+			return null;
+		}
+		if (IconCache.TryGetValue(target, out ImageSource value))
+		{
+			return value;
+		}
+		if (IconCache.Count >= 160)
+		{
+			IconCache.Clear();
+		}
+		BitmapSource bitmapSource = ShellItems.Icon(target);
+		IconCache[target] = bitmapSource;
+		return bitmapSource;
+	}
 
-        var runningKeys = new List<string>();
-        if (openWindows is not null)
-        {
-            foreach (var w in openWindows)
-            {
-                if (!string.IsNullOrWhiteSpace(w.AppKey)) runningKeys.Add(w.AppKey);
-                if (!string.IsNullOrWhiteSpace(w.AppName)) runningKeys.Add(w.AppName);
-            }
-        }
+	public static ImageSource? IconForWindow(OpenWindow w)
+	{
+		if (string.IsNullOrWhiteSpace(w.AppKey))
+		{
+			return null;
+		}
+		string target = null;
+		if (w.AppKey.StartsWith("aumid:", StringComparison.OrdinalIgnoreCase))
+		{
+			string appKey = w.AppKey;
+			target = "shell:AppsFolder\\" + appKey.Substring(6, appKey.Length - 6);
+		}
+		else if (File.Exists(w.AppKey))
+		{
+			target = w.AppKey;
+		}
+		else if (w.Handle != 0L)
+		{
+			AppIdentity appIdentity = AppIdentity.FromWindow(new IntPtr(w.Handle), "");
+			target = ((appIdentity.Aumid != null) ? ("shell:AppsFolder\\" + appIdentity.Aumid) : appIdentity.ExePath);
+		}
+		return IconFor(target);
+	}
 
-        var list = MenuBarApps.BuildList(pinned, defaults, runningKeys);
-        // Çalışan pencere anahtarlarıyla isim/hedef üzerinden basit eşleşme
-        if (openWindows is { Count: > 0 })
-        {
-            var runningNames = new HashSet<string>(openWindows.Select(w => w.AppName), StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < list.Count; i++)
-            {
-                var e = list[i];
-                if (!e.Running && runningNames.Contains(e.Name))
-                    list[i] = e with { Running = true };
-            }
-        }
-        return list;
-    }
+	public static void ExecuteWindowAction(nint target, string appName, bool isDesktop, MenuBarWindowActionItem item, Action<AboutInfo> showAbout)
+	{
+		switch (item.Kind)
+		{
+		case MenuBarWindowActionKind.Minimize:
+			if (NativeMethods.IsWindow(target))
+			{
+				WindowActions.Minimize(target);
+			}
+			break;
+		case MenuBarWindowActionKind.ToggleMaximize:
+			WindowActions.ToggleMaximize(target);
+			break;
+		case MenuBarWindowActionKind.SnapLeft:
+		case MenuBarWindowActionKind.SnapRight:
+			DeliverShortcutAsync(target, item.Arg, isDesktop);
+			break;
+		case MenuBarWindowActionKind.CloseWindow:
+			if (NativeMethods.IsWindow(target))
+			{
+				WindowActions.Close(target);
+			}
+			break;
+		case MenuBarWindowActionKind.About:
+			showAbout(MenuCommands.About(target, appName));
+			break;
+		case MenuBarWindowActionKind.RevealLocation:
+		{
+			AboutInfo aboutInfo = MenuCommands.About(target, appName);
+			if (!aboutInfo.CanReveal(Exists) || !MenuCommands.Reveal(aboutInfo.ExePath))
+			{
+				showAbout(aboutInfo);
+			}
+			break;
+		}
+		case MenuBarWindowActionKind.HideAllAppWindows:
+		{
+			foreach (nint item2 in WindowActions.AppWindows(target, same: true))
+			{
+				WindowActions.Minimize(item2);
+			}
+			break;
+		}
+		case MenuBarWindowActionKind.HideOthers:
+		{
+			foreach (nint item3 in WindowActions.AppWindows(target, same: false))
+			{
+				WindowActions.Minimize(item3);
+			}
+			break;
+		}
+		case MenuBarWindowActionKind.QuitApp:
+		{
+			foreach (nint item4 in WindowActions.AppWindows(target, same: true))
+			{
+				WindowActions.Close(item4);
+			}
+			break;
+		}
+		case MenuBarWindowActionKind.OpenExplorer:
+			ShellStart("explorer.exe");
+			break;
+		case MenuBarWindowActionKind.OpenFolder:
+			if (!string.IsNullOrWhiteSpace(item.Arg))
+			{
+				ShellStart("explorer.exe", item.Arg);
+			}
+			break;
+		case MenuBarWindowActionKind.OpenTaskManager:
+			ShellStart("taskmgr.exe");
+			break;
+		}
+		static bool Exists(string p)
+		{
+			if (!File.Exists(p))
+			{
+				return Directory.Exists(p);
+			}
+			return true;
+		}
+	}
 
-    /// <summary>Verilen hedef yol veya AUMID için önbellekli 256 px kabuk simgesi.</summary>
-    public static ImageSource? IconFor(string? target)
-    {
-        if (string.IsNullOrWhiteSpace(target)) return null;
-        if (IconCache.TryGetValue(target, out var cached)) return cached;
-        if (IconCache.Count >= MaxIconCache) IconCache.Clear();
-        var icon = ShellItems.Icon(target);
-        IconCache[target] = icon;
-        return icon;
-    }
+	private static async Task DeliverShortcutAsync(nint target, string? shortcut, bool desktop)
+	{
+		try
+		{
+			await MenuCommands.SendShortcutAsync(target, shortcut, desktop);
+		}
+		catch (Exception ex)
+		{
+			Log.Error(ex, "Window shortcut " + shortcut);
+		}
+	}
 
-    /// <summary>Açık bir pencerenin simgesini AppKey veya süreç yolundan çözer.</summary>
-    public static ImageSource? IconForWindow(OpenWindow w)
-    {
-        if (string.IsNullOrWhiteSpace(w.AppKey)) return null;
-        string? target = null;
-        if (w.AppKey.StartsWith("aumid:", StringComparison.OrdinalIgnoreCase))
-        {
-            target = ShellItems.AppsFolder + w.AppKey[6..];
-        }
-        else if (File.Exists(w.AppKey))
-        {
-            target = w.AppKey;
-        }
-        else if (w.Handle != 0)
-        {
-            var identity = AppIdentity.FromWindow(new IntPtr(w.Handle), "");
-            target = identity.Aumid is not null ? ShellItems.AppsFolder + identity.Aumid : identity.ExePath;
-        }
-        return IconFor(target);
-    }
-
-    /// <summary>Öndeki uygulama pencere menüsünden seçilen komutu uygular.</summary>
-    public static void ExecuteWindowAction(
-        IntPtr target,
-        string appName,
-        bool isDesktop,
-        MenuBarWindowActionItem item,
-        Action<AboutInfo> showAbout)
-    {
-        switch (item.Kind)
-        {
-            case MenuBarWindowActionKind.Minimize:
-                if (IsWindow(target)) WindowActions.Minimize(target);
-                break;
-            case MenuBarWindowActionKind.ToggleMaximize:
-                WindowActions.ToggleMaximize(target);
-                break;
-            case MenuBarWindowActionKind.SnapLeft:
-            case MenuBarWindowActionKind.SnapRight:
-                _ = DeliverShortcutAsync(target, item.Arg, isDesktop);
-                break;
-            case MenuBarWindowActionKind.CloseWindow:
-                if (IsWindow(target)) WindowActions.Close(target);
-                break;
-            case MenuBarWindowActionKind.About:
-                showAbout(MenuCommands.About(target, appName));
-                break;
-            case MenuBarWindowActionKind.RevealLocation:
-            {
-                var info = MenuCommands.About(target, appName);
-                static bool Exists(string p) => File.Exists(p) || Directory.Exists(p);
-                if (!info.CanReveal(Exists) || !MenuCommands.Reveal(info.ExePath))
-                    showAbout(info);
-                break;
-            }
-            case MenuBarWindowActionKind.HideAllAppWindows:
-                foreach (var w in WindowActions.AppWindows(target, same: true)) WindowActions.Minimize(w);
-                break;
-            case MenuBarWindowActionKind.HideOthers:
-                foreach (var w in WindowActions.AppWindows(target, same: false)) WindowActions.Minimize(w);
-                break;
-            case MenuBarWindowActionKind.QuitApp:
-                foreach (var w in WindowActions.AppWindows(target, same: true)) WindowActions.Close(w);
-                break;
-            case MenuBarWindowActionKind.OpenExplorer:
-                ShellStart("explorer.exe");
-                break;
-            case MenuBarWindowActionKind.OpenFolder:
-                if (!string.IsNullOrWhiteSpace(item.Arg)) ShellStart("explorer.exe", item.Arg);
-                break;
-            case MenuBarWindowActionKind.OpenTaskManager:
-                ShellStart("taskmgr.exe");
-                break;
-        }
-    }
-
-    static async Task DeliverShortcutAsync(IntPtr target, string? shortcut, bool desktop)
-    {
-        try { await MenuCommands.SendShortcutAsync(target, shortcut, desktop); }
-        catch (Exception ex) { Log.Error(ex, $"Window shortcut {shortcut}"); }
-    }
-
-    static void ShellStart(string file, string? args = null)
-    {
-        try { Process.Start(new ProcessStartInfo(file, args ?? "") { UseShellExecute = true })?.Dispose(); }
-        catch (Exception ex) { Log.Error(ex, $"Starting {file}"); }
-    }
+	private static void ShellStart(string file, string? args = null)
+	{
+		try
+		{
+			Process.Start(new ProcessStartInfo(file, args ?? "")
+			{
+				UseShellExecute = true
+			})?.Dispose();
+		}
+		catch (Exception ex)
+		{
+			Log.Error(ex, "Starting " + file);
+		}
+	}
 }

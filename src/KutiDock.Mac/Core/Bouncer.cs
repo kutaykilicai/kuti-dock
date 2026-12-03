@@ -1,71 +1,92 @@
-// Gravitone kaynak kodu (https://github.com/lupanostefano/Gravitone), Copyright (c) 2026 Stefano Lupano, MIT Lisansı.
-// Kuti Dock için uyarlandı (ad, veri klasörü, Türkçe arayüz, Kuti widget entegrasyonu). Lisans: LICENSE-Gravitone.txt
+using System;
+
 namespace KutiDock.Mac.Core;
 
-internal enum BounceKind { None, Launch, Attention }
-
-/// <summary>
-/// The Dock's icon bounce. Launch: steady bounces until the app shows a window.
-/// Attention: bursts of three higher bounces with a pause, until the app is brought forward.
-/// A stop request always lets the current bounce land first.
-/// </summary>
 internal sealed class Bouncer
 {
-    const double LaunchPeriod = 0.62, LaunchHeight = 0.5, LaunchTimeout = 12;
-    const double AttentionPeriod = 0.5, AttentionHeight = 0.65, AttentionPause = 1.1;
-    const int AttentionBounces = 3;
+	private const double LaunchPeriod = 0.62;
 
-    double _start;
-    bool _stopping;
-    long _stopAfterBounce;
+	private const double LaunchHeight = 0.5;
 
-    public BounceKind Kind { get; private set; }
-    public bool IsActive => Kind != BounceKind.None;
+	private const double LaunchTimeout = 12.0;
 
-    public void Start(BounceKind kind, double now)
-    {
-        if (kind == BounceKind.None) return;
-        if (Kind == kind)
-        {
-            _stopping = false;
-            return;
-        }
-        Kind = kind;
-        _start = now;
-        _stopping = false;
-    }
+	private const double AttentionPeriod = 0.5;
 
-    public void Stop(double now)
-    {
-        if (!IsActive || _stopping) return;
-        _stopping = true;
-        _stopAfterBounce = BounceIndex(now - _start);
-    }
+	private const double AttentionHeight = 0.65;
 
-    /// <summary>Current lift, as a fraction of the icon size.</summary>
-    public double Offset(double now)
-    {
-        if (!IsActive) return 0;
-        double t = now - _start;
-        if (Kind == BounceKind.Launch && t > LaunchTimeout && !_stopping) Stop(now);
+	private const double AttentionPause = 1.1;
 
-        bool resting = Kind == BounceKind.Attention && t % Cycle >= AttentionBounces * AttentionPeriod;
-        if (_stopping && (resting || BounceIndex(t) > _stopAfterBounce))
-        {
-            Kind = BounceKind.None;
-            return 0;
-        }
-        if (resting) return 0;
+	private const int AttentionBounces = 3;
 
-        double period = Kind == BounceKind.Launch ? LaunchPeriod : AttentionPeriod;
-        double height = Kind == BounceKind.Launch ? LaunchHeight : AttentionHeight;
-        double phase = (Kind == BounceKind.Launch ? t : t % Cycle) % period / period;
-        return height * 4 * phase * (1 - phase); // a parabola: a real jump
-    }
+	private double _start;
 
-    static double Cycle => AttentionBounces * AttentionPeriod + AttentionPause;
+	private bool _stopping;
 
-    long BounceIndex(double t) => Kind == BounceKind.Launch
-        ? (long)(t / LaunchPeriod)
-        : (long)(t / Cycle) * AttentionBounces + Math.Min(AttentionBounces - 1, (long)(t % Cycle / AttentionPeriod));
+	private long _stopAfterBounce;
+
+	public BounceKind Kind { get; private set; }
+
+	public bool IsActive => Kind != BounceKind.None;
+
+	private static double Cycle => 2.6;
+
+	public void Start(BounceKind kind, double now)
+	{
+		if (kind != BounceKind.None)
+		{
+			if (Kind == kind)
+			{
+				_stopping = false;
+				return;
+			}
+			Kind = kind;
+			_start = now;
+			_stopping = false;
+		}
+	}
+
+	public void Stop(double now)
+	{
+		if (IsActive && !_stopping)
+		{
+			_stopping = true;
+			_stopAfterBounce = BounceIndex(now - _start);
+		}
+	}
+
+	public double Offset(double now)
+	{
+		if (!IsActive)
+		{
+			return 0.0;
+		}
+		double num = now - _start;
+		if (Kind == BounceKind.Launch && num > 12.0 && !_stopping)
+		{
+			Stop(now);
+		}
+		bool flag = Kind == BounceKind.Attention && num % Cycle >= 1.5;
+		if (_stopping && (flag || BounceIndex(num) > _stopAfterBounce))
+		{
+			Kind = BounceKind.None;
+			return 0.0;
+		}
+		if (flag)
+		{
+			return 0.0;
+		}
+		double num2 = ((Kind == BounceKind.Launch) ? 0.62 : 0.5);
+		double num3 = ((Kind == BounceKind.Launch) ? 0.5 : 0.65);
+		double num4 = ((Kind == BounceKind.Launch) ? num : (num % Cycle)) % num2 / num2;
+		return num3 * 4.0 * num4 * (1.0 - num4);
+	}
+
+	private long BounceIndex(double t)
+	{
+		if (Kind != BounceKind.Launch)
+		{
+			return (long)(t / Cycle) * 3 + Math.Min(2L, (long)(t % Cycle / 0.5));
+		}
+		return (long)(t / 0.62);
+	}
 }

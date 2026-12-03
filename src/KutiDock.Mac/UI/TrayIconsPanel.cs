@@ -1,183 +1,232 @@
-// Gravitone kaynak kodu (https://github.com/lupanostefano/Gravitone), Copyright (c) 2026 Stefano Lupano, MIT Lisansı.
-// Kuti Dock için uyarlandı (ad, veri klasörü, Türkçe arayüz, Kuti widget entegrasyonu). Lisans: LICENSE-Gravitone.txt
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using KutiDock.Mac.Core;
 using KutiDock.Mac.Interop;
+using ManagedShell.Interop;
 using ManagedShell.WindowsTray;
-using static KutiDock.Mac.Interop.NativeMethods;
-using MsNative = ManagedShell.Interop.NativeMethods;
 
 namespace KutiDock.Mac.UI;
 
-/// <summary>
-/// Third-party notification area icons, received through ManagedShell's tray service (which
-/// forwards everything to Explorer as well, so its own tray stays complete). Clicks, double
-/// clicks and hovers go to the owning app exactly as Explorer would send them.
-/// </summary>
 internal sealed class TrayIconsPanel : StackPanel, IDisposable
 {
-    // Explorer's own icons: the menu bar draws Wi-Fi, volume and battery itself.
-    static readonly HashSet<Guid> SystemIcons =
-    [
-        new(NotificationArea.NETWORK_GUID), new(NotificationArea.POWER_GUID), new(NotificationArea.VOLUME_GUID),
-    ];
+	private static readonly HashSet<Guid> SystemIcons = new HashSet<Guid>
+	{
+		new Guid("7820ae74-23e3-4229-82c1-e41cb67d5b9c"),
+		new Guid("7820ae75-23e3-4229-82c1-e41cb67d5b9c"),
+		new Guid("7820ae73-23e3-4229-82c1-e41cb67d5b9c")
+	};
 
-    readonly TrayService _trayService = new();
-    readonly NotificationArea _area;
-    // By reference: NotifyIcon equality compares its (changing) window handle, id and GUID.
-    readonly Dictionary<NotifyIcon, Border> _views = new(ReferenceEqualityComparer.Instance);
-    readonly HashSet<NotifyIcon> _subscribed = new(ReferenceEqualityComparer.Instance);
-    bool _disposed;
+	private readonly TrayService _trayService = new TrayService();
 
-    public TrayIconsPanel()
-    {
-        Orientation = Orientation.Horizontal;
-        _area = new NotificationArea(NotificationArea.DEFAULT_PINNED, _trayService, new ExplorerTrayService())
-        {
-            // The default is one collection shared by every NotificationArea: after the menu bar is
-            // turned off and on it would still hold the icons of apps closed in between.
-            TrayIcons = [],
-        };
-        _area.TrayIcons.CollectionChanged += OnCollectionChanged;
-        _area.SetAppBarMessageCallback(AppBarRelay.Handle);
-        // Broadcasts TaskbarCreated: every app re-adds its icon, now to us first.
-        _area.Initialize();
-        if (_area.IsFailed) Log.Info("Notification area: failed to start");
-        Sync();
-    }
+	private readonly NotificationArea _area;
 
-    /// <summary>Tells the tray where it lives, so apps place their menus and flyouts next to it.</summary>
-    public void SetHostRect(RECT bar)
-    {
-        _area.SetTrayHostSizeData(new TrayHostSizeData
-        {
-            edge = MsNative.ABEdge.ABE_TOP,
-            rc = new MsNative.Rect { Left = bar.Left, Top = bar.Top, Right = bar.Right, Bottom = bar.Bottom },
-        });
-    }
+	private readonly Dictionary<NotifyIcon, Border> _views = new Dictionary<NotifyIcon, Border>(ReferenceEqualityComparer.Instance);
 
-    public Brush HoverBrush { get; set; } = Brushes.Transparent;
+	private readonly HashSet<NotifyIcon> _subscribed = new HashSet<NotifyIcon>(ReferenceEqualityComparer.Instance);
 
-    public void Dispose()
-    {
-        if (_disposed) return;
-        _disposed = true;
-        _area.TrayIcons.CollectionChanged -= OnCollectionChanged;
-        foreach (var icon in _subscribed) icon.PropertyChanged -= OnIconChanged;
-        _subscribed.Clear();
-        _views.Clear();
-        _area.Dispose();
-    }
+	private bool _disposed;
 
-    void OnCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e) => Sync();
+	public Brush HoverBrush { get; set; } = Brushes.Transparent;
 
-    void OnIconChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        if (sender is not NotifyIcon icon) return;
-        switch (e.PropertyName)
-        {
-            case nameof(NotifyIcon.Icon) when _views.TryGetValue(icon, out var view):
-                ((Image)view.Child).Source = icon.Icon;
-                break;
-            case nameof(NotifyIcon.Title) when _views.TryGetValue(icon, out var view):
-                view.ToolTip = Tip(icon);
-                break;
-            case nameof(NotifyIcon.IsHidden):
-                Sync();
-                break;
-        }
-    }
+	public TrayIconsPanel()
+	{
+		base.Orientation = Orientation.Horizontal;
+		_area = new NotificationArea(NotificationArea.DEFAULT_PINNED, _trayService, new ExplorerTrayService())
+		{
+			TrayIcons = new ObservableCollection<NotifyIcon>()
+		};
+		_area.TrayIcons.CollectionChanged += OnCollectionChanged;
+		_area.SetAppBarMessageCallback(AppBarRelay.Handle);
+		_area.Initialize();
+		if (_area.IsFailed)
+		{
+			Log.Info("Notification area: failed to start");
+		}
+		Sync();
+	}
 
-    /// <summary>Brings the row of views in line with the tray's icons, keeping existing views (and their hover state).</summary>
-    void Sync()
-    {
-        var wanted = _area.TrayIcons.Where(i => !i.IsHidden && !SystemIcons.Contains(i.GUID)).ToList();
+	public void SetHostRect(RECT bar)
+	{
+		_area.SetTrayHostSizeData(new TrayHostSizeData
+		{
+			edge = ManagedShell.Interop.NativeMethods.ABEdge.ABE_TOP,
+			rc = new ManagedShell.Interop.NativeMethods.Rect
+			{
+				Left = bar.Left,
+				Top = bar.Top,
+				Right = bar.Right,
+				Bottom = bar.Bottom
+			}
+		});
+	}
 
-        // Hidden icons stay subscribed: they can be shown again (NIS_HIDDEN cleared).
-        foreach (var icon in _area.TrayIcons)
-            if (_subscribed.Add(icon)) icon.PropertyChanged += OnIconChanged;
-        foreach (var gone in _subscribed.Where(i => !_area.TrayIcons.Contains(i)).ToList())
-        {
-            gone.PropertyChanged -= OnIconChanged;
-            _subscribed.Remove(gone);
-        }
-        foreach (var gone in _views.Keys.Where(i => !wanted.Contains(i)).ToList()) _views.Remove(gone);
+	public void Dispose()
+	{
+		if (_disposed)
+		{
+			return;
+		}
+		_disposed = true;
+		_area.TrayIcons.CollectionChanged -= OnCollectionChanged;
+		foreach (NotifyIcon item in _subscribed)
+		{
+			item.PropertyChanged -= OnIconChanged;
+		}
+		_subscribed.Clear();
+		_views.Clear();
+		_area.Dispose();
+	}
 
-        Children.Clear();
-        foreach (var icon in wanted)
-        {
-            if (!_views.TryGetValue(icon, out var view)) _views[icon] = view = CreateView(icon);
-            Children.Add(view);
-        }
-    }
+	private void OnCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+	{
+		Sync();
+	}
 
-    Border CreateView(NotifyIcon icon)
-    {
-        var image = new Image { Source = icon.Icon, Width = 16, Height = 16, Stretch = Stretch.Uniform };
-        RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
-        var view = new Border
-        {
-            Child = image,
-            Padding = new Thickness(5, 0, 5, 0),
-            CornerRadius = new CornerRadius(4),
-            Background = Brushes.Transparent,
-            VerticalAlignment = VerticalAlignment.Stretch,
-            ToolTip = Tip(icon),
-        };
-        ToolTipService.SetInitialShowDelay(view, 600);
+	private void OnIconChanged(object? sender, PropertyChangedEventArgs e)
+	{
+		if (!(sender is NotifyIcon notifyIcon))
+		{
+			return;
+		}
+		switch (e.PropertyName)
+		{
+		case "Icon":
+		{
+			if (_views.TryGetValue(notifyIcon, out Border value2))
+			{
+				((Image)value2.Child).Source = notifyIcon.Icon;
+			}
+			break;
+		}
+		case "Title":
+		{
+			if (_views.TryGetValue(notifyIcon, out Border value))
+			{
+				value.ToolTip = Tip(notifyIcon);
+			}
+			break;
+		}
+		case "IsHidden":
+			Sync();
+			break;
+		}
+	}
 
-        view.MouseEnter += (_, _) =>
-        {
-            view.Background = HoverBrush;
-            SetPlacement(icon, view);
-            icon.IconMouseEnter(MouseParam());
-        };
-        view.MouseLeave += (_, _) =>
-        {
-            view.Background = Brushes.Transparent;
-            icon.IconMouseLeave(MouseParam());
-        };
-        view.MouseMove += (_, _) => icon.IconMouseMove(MouseParam());
-        view.MouseDown += (_, e) =>
-        {
-            SetPlacement(icon, view);
-            icon.IconMouseDown(e.ChangedButton, MouseParam(), (int)GetDoubleClickTime());
-            e.Handled = true;
-        };
-        view.MouseUp += (_, e) =>
-        {
-            icon.IconMouseUp(e.ChangedButton, MouseParam(), (int)GetDoubleClickTime());
-            e.Handled = true;
-        };
-        return view;
-    }
+	private void Sync()
+	{
+		List<NotifyIcon> wanted = _area.TrayIcons.Where((NotifyIcon i) => !i.IsHidden && !SystemIcons.Contains(i.GUID)).ToList();
+		foreach (NotifyIcon trayIcon in _area.TrayIcons)
+		{
+			if (_subscribed.Add(trayIcon))
+			{
+				trayIcon.PropertyChanged += OnIconChanged;
+			}
+		}
+		foreach (NotifyIcon item in _subscribed.Where((NotifyIcon i) => !_area.TrayIcons.Contains(i)).ToList())
+		{
+			item.PropertyChanged -= OnIconChanged;
+			_subscribed.Remove(item);
+		}
+		foreach (NotifyIcon item2 in _views.Keys.Where((NotifyIcon i) => !wanted.Contains(i)).ToList())
+		{
+			_views.Remove(item2);
+		}
+		base.Children.Clear();
+		foreach (NotifyIcon item3 in wanted)
+		{
+			if (!_views.TryGetValue(item3, out Border value))
+			{
+				value = (_views[item3] = CreateView(item3));
+			}
+			base.Children.Add(value);
+		}
+	}
 
-    static string? Tip(NotifyIcon icon) => string.IsNullOrWhiteSpace(icon.Title) ? null : icon.Title;
+	private Border CreateView(NotifyIcon icon)
+	{
+		Image image = new Image
+		{
+			Source = icon.Icon,
+			Width = 16.0,
+			Height = 16.0,
+			Stretch = Stretch.Uniform
+		};
+		RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+		Border view = new Border
+		{
+			Child = image,
+			Padding = new Thickness(5.0, 0.0, 5.0, 0.0),
+			CornerRadius = new CornerRadius(4.0),
+			Background = Brushes.Transparent,
+			VerticalAlignment = VerticalAlignment.Stretch,
+			ToolTip = Tip(icon)
+		};
+		ToolTipService.SetInitialShowDelay(view, 600);
+		view.MouseEnter += delegate
+		{
+			view.Background = HoverBrush;
+			SetPlacement(icon, view);
+			icon.IconMouseEnter(MouseParam());
+		};
+		view.MouseLeave += delegate
+		{
+			view.Background = Brushes.Transparent;
+			icon.IconMouseLeave(MouseParam());
+		};
+		view.MouseMove += delegate
+		{
+			icon.IconMouseMove(MouseParam());
+		};
+		view.MouseDown += delegate(object _, MouseButtonEventArgs e)
+		{
+			SetPlacement(icon, view);
+			icon.IconMouseDown(e.ChangedButton, MouseParam(), (int)KutiDock.Mac.Interop.NativeMethods.GetDoubleClickTime());
+			e.Handled = true;
+		};
+		view.MouseUp += delegate(object _, MouseButtonEventArgs e)
+		{
+			icon.IconMouseUp(e.ChangedButton, MouseParam(), (int)KutiDock.Mac.Interop.NativeMethods.GetDoubleClickTime());
+			e.Handled = true;
+		};
+		return view;
+	}
 
-    /// <summary>The icon's rectangle on screen, in physical pixels (Shell_NotifyIconGetRect answers with it).</summary>
-    void SetPlacement(NotifyIcon icon, FrameworkElement view)
-    {
-        if (PresentationSource.FromVisual(view) is null) return;
-        var topLeft = view.PointToScreen(new Point(0, 0));
-        var bottomRight = view.PointToScreen(new Point(view.ActualWidth, view.ActualHeight));
-        icon.Placement = new MsNative.Rect
-        {
-            Left = (int)topLeft.X,
-            Top = (int)topLeft.Y,
-            Right = (int)bottomRight.X,
-            Bottom = (int)bottomRight.Y,
-        };
-    }
+	private static string? Tip(NotifyIcon icon)
+	{
+		if (!string.IsNullOrWhiteSpace(icon.Title))
+		{
+			return icon.Title;
+		}
+		return null;
+	}
 
-    /// <summary>The cursor position packed as the tray callbacks expect it (x low word, y high word).</summary>
-    static uint MouseParam()
-    {
-        GetCursorPos(out var p);
-        return (uint)(((p.Y & 0xFFFF) << 16) | (p.X & 0xFFFF));
-    }
+	private void SetPlacement(NotifyIcon icon, FrameworkElement view)
+	{
+		if (PresentationSource.FromVisual(view) != null)
+		{
+			Point point = view.PointToScreen(new Point(0.0, 0.0));
+			Point point2 = view.PointToScreen(new Point(view.ActualWidth, view.ActualHeight));
+			icon.Placement = new ManagedShell.Interop.NativeMethods.Rect
+			{
+				Left = (int)point.X,
+				Top = (int)point.Y,
+				Right = (int)point2.X,
+				Bottom = (int)point2.Y
+			};
+		}
+	}
+
+	private static uint MouseParam()
+	{
+		KutiDock.Mac.Interop.NativeMethods.GetCursorPos(out var point);
+		return (uint)(((point.Y & 0xFFFF) << 16) | (point.X & 0xFFFF));
+	}
 }

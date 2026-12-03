@@ -1,4 +1,5 @@
-// Kuti Dock 1.7.9 (özgün kod, MIT © 2026 Kutay Kılıç): menü çubuğu ve açılır paneller için DWM/akrilik ve sürekli köşe bölgesi yardımcıları.
+using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using KutiDock.Core;
 
@@ -6,115 +7,149 @@ namespace KutiDock.Mac.Interop;
 
 internal static class GlassInterop
 {
-    public const int DWMSBT_NONE = 1;
-    public const int DWMSBT_TRANSIENTWINDOW = 3;
+	private struct ACCENT_POLICY
+	{
+		public int AccentState;
 
-    const int WCA_ACCENT_POLICY = 19;
-    const int ACCENT_DISABLED = 0;
-    const int ACCENT_ENABLE_BLURBEHIND = 3;
-    const int ACCENT_ENABLE_ACRYLICBLURBEHIND = 4;
-    const int ACCENT_FLAG_GRADIENT = 2;
-    const int WINDING = 2;
+		public int AccentFlags;
 
-    [StructLayout(LayoutKind.Sequential)]
-    struct ACCENT_POLICY
-    {
-        public int AccentState;
-        public int AccentFlags;
-        public uint GradientColor;
-        public int AnimationId;
-    }
+		public uint GradientColor;
 
-    [StructLayout(LayoutKind.Sequential)]
-    struct WINCOMPATTRDATA
-    {
-        public int Attribute;
-        public IntPtr Data;
-        public int SizeOfData;
-    }
+		public int AnimationId;
+	}
 
-    [StructLayout(LayoutKind.Sequential)]
-    struct GdiPoint
-    {
-        public int X;
-        public int Y;
-    }
+	private struct WINCOMPATTRDATA
+	{
+		public int Attribute;
 
-    [DllImport("user32.dll")]
-    static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WINCOMPATTRDATA data);
+		public nint Data;
 
-    [DllImport("user32.dll")]
-    static extern int SetWindowRgn(IntPtr hwnd, IntPtr hRgn, bool redraw);
+		public int SizeOfData;
+	}
 
-    [DllImport("gdi32.dll")]
-    static extern IntPtr CreatePolygonRgn(GdiPoint[] pts, int count, int mode);
+	private struct GdiPoint
+	{
+		public int X;
 
-    /// <summary>Windows 11 sistem arka plan türünü (DWMSBT_*) ayarlar; desteklenmiyorsa sıfırdan farklı HRESULT döner.</summary>
-    public static int SetSystemBackdrop(IntPtr hwnd, int backdropType)
-    {
-        if (hwnd == IntPtr.Zero) return -1;
-        return NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_SYSTEMBACKDROP_TYPE, ref backdropType, sizeof(int));
-    }
+		public int Y;
+	}
 
-    /// <summary>
-    /// SetWindowCompositionAttribute ile gerçek akrilik bulanıklık uygular (Win10/açılır pencereler için);
-    /// desteklenmiyorsa klasik bulanıklığa düşer. Kapatıldığında AccentState = 0 uygular.
-    /// </summary>
-    public static bool SetBlur(IntPtr hwnd, bool on, uint abgrTint = 0)
-    {
-        if (hwnd == IntPtr.Zero) return false;
-        if (!on)
-        {
-            ApplyAccent(hwnd, new ACCENT_POLICY { AccentState = ACCENT_DISABLED });
-            return false;
-        }
-        if (ApplyAccent(hwnd, new ACCENT_POLICY
-        {
-            AccentState = ACCENT_ENABLE_ACRYLICBLURBEHIND,
-            AccentFlags = ACCENT_FLAG_GRADIENT,
-            GradientColor = abgrTint,
-        }) != 0)
-        {
-            return true;
-        }
-        ApplyAccent(hwnd, new ACCENT_POLICY { AccentState = ACCENT_ENABLE_BLURBEHIND });
-        return false;
-    }
+	public const int DWMSBT_NONE = 1;
 
-    /// <summary>Sürekli köşeli (squircle) GDI pencere bölgesi uygular; SetWindowRgn sahipliği devralır.</summary>
-    public static void ApplySmoothRegion(IntPtr hwnd, int widthPx, int heightPx, double radiusPx)
-    {
-        if (hwnd == IntPtr.Zero || widthPx <= 0 || heightPx <= 0) return;
-        var poly = ContinuousCorner.RoundedRect(widthPx, heightPx, radiusPx);
-        if (poly.Count < 3) return;
-        var pts = new GdiPoint[poly.Count];
-        for (int i = 0; i < poly.Count; i++)
-            pts[i] = new GdiPoint { X = (int)Math.Round(poly[i].X), Y = (int)Math.Round(poly[i].Y) };
-        IntPtr rgn = CreatePolygonRgn(pts, pts.Length, WINDING);
-        if (rgn == IntPtr.Zero) return;
-        if (SetWindowRgn(hwnd, rgn, true) == 0)
-            NativeMethods.DeleteObject(rgn);
-    }
+	public const int DWMSBT_TRANSIENTWINDOW = 3;
 
-    /// <summary>Pencere kesme bölgesini temizler.</summary>
-    public static void ClearRegion(IntPtr hwnd)
-    {
-        if (hwnd != IntPtr.Zero) SetWindowRgn(hwnd, IntPtr.Zero, true);
-    }
+	private const int WCA_ACCENT_POLICY = 19;
 
-    static int ApplyAccent(IntPtr hwnd, ACCENT_POLICY accent)
-    {
-        int size = Marshal.SizeOf<ACCENT_POLICY>();
-        IntPtr p = Marshal.AllocHGlobal(size);
-        try
-        {
-            Marshal.StructureToPtr(accent, p, false);
-            var data = new WINCOMPATTRDATA { Attribute = WCA_ACCENT_POLICY, Data = p, SizeOfData = size };
-            return SetWindowCompositionAttribute(hwnd, ref data);
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(p);
-        }
-    }
+	private const int ACCENT_DISABLED = 0;
+
+	private const int ACCENT_ENABLE_BLURBEHIND = 3;
+
+	private const int ACCENT_ENABLE_ACRYLICBLURBEHIND = 4;
+
+	private const int ACCENT_FLAG_GRADIENT = 2;
+
+	private const int WINDING = 2;
+
+	[DllImport("user32.dll")]
+	private static extern int SetWindowCompositionAttribute(nint hwnd, ref WINCOMPATTRDATA data);
+
+	[DllImport("user32.dll")]
+	private static extern int SetWindowRgn(nint hwnd, nint hRgn, bool redraw);
+
+	[DllImport("gdi32.dll")]
+	private static extern nint CreatePolygonRgn(GdiPoint[] pts, int count, int mode);
+
+	public static int SetSystemBackdrop(nint hwnd, int backdropType)
+	{
+		if (hwnd == IntPtr.Zero)
+		{
+			return -1;
+		}
+		return NativeMethods.DwmSetWindowAttribute(hwnd, 38, ref backdropType, 4);
+	}
+
+	public static bool SetBlur(nint hwnd, bool on, uint abgrTint = 0u)
+	{
+		if (hwnd == IntPtr.Zero)
+		{
+			return false;
+		}
+		if (!on)
+		{
+			ApplyAccent(hwnd, new ACCENT_POLICY
+			{
+				AccentState = 0
+			});
+			return false;
+		}
+		if (ApplyAccent(hwnd, new ACCENT_POLICY
+		{
+			AccentState = 4,
+			AccentFlags = 2,
+			GradientColor = abgrTint
+		}) != 0)
+		{
+			return true;
+		}
+		ApplyAccent(hwnd, new ACCENT_POLICY
+		{
+			AccentState = 3
+		});
+		return false;
+	}
+
+	public static void ApplySmoothRegion(nint hwnd, int widthPx, int heightPx, double radiusPx)
+	{
+		if (hwnd == IntPtr.Zero || widthPx <= 0 || heightPx <= 0)
+		{
+			return;
+		}
+		List<(double, double)> list = ContinuousCorner.RoundedRect(widthPx, heightPx, radiusPx);
+		if (list.Count >= 3)
+		{
+			GdiPoint[] array = new GdiPoint[list.Count];
+			for (int i = 0; i < list.Count; i++)
+			{
+				array[i] = new GdiPoint
+				{
+					X = (int)Math.Round(list[i].Item1),
+					Y = (int)Math.Round(list[i].Item2)
+				};
+			}
+			nint num = CreatePolygonRgn(array, array.Length, 2);
+			if (num != IntPtr.Zero && SetWindowRgn(hwnd, num, redraw: true) == 0)
+			{
+				NativeMethods.DeleteObject(num);
+			}
+		}
+	}
+
+	public static void ClearRegion(nint hwnd)
+	{
+		if (hwnd != IntPtr.Zero)
+		{
+			SetWindowRgn(hwnd, IntPtr.Zero, redraw: true);
+		}
+	}
+
+	private static int ApplyAccent(nint hwnd, ACCENT_POLICY accent)
+	{
+		int num = Marshal.SizeOf<ACCENT_POLICY>();
+		nint num2 = Marshal.AllocHGlobal(num);
+		try
+		{
+			Marshal.StructureToPtr(accent, num2, fDeleteOld: false);
+			WINCOMPATTRDATA data = new WINCOMPATTRDATA
+			{
+				Attribute = 19,
+				Data = num2,
+				SizeOfData = num
+			};
+			return SetWindowCompositionAttribute(hwnd, ref data);
+		}
+		finally
+		{
+			Marshal.FreeHGlobal(num2);
+		}
+	}
 }

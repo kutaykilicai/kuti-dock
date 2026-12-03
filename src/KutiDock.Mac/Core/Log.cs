@@ -1,34 +1,42 @@
-// Gravitone kaynak kodu (https://github.com/lupanostefano/Gravitone), Copyright (c) 2026 Stefano Lupano, MIT Lisansı.
-// Kuti Dock için uyarlandı (ad, veri klasörü, Türkçe arayüz, Kuti widget entegrasyonu). Lisans: LICENSE-Gravitone.txt
+using System;
+using System.IO;
+
 namespace KutiDock.Mac.Core;
 
 internal static class Log
 {
-    public static void Error(Exception ex, string? context = null) =>
-        Write($"ERROR {context}: {ex}");
+	private const long MaxBytes = 1048576L;
 
-    public static void Info(string message) => Write($"INFO  {message}");
+	private static readonly object Gate = new object();
 
-    const long MaxBytes = 1024 * 1024;
-    static readonly object Gate = new();
+	public static void Error(Exception ex, string? context = null)
+	{
+		Write($"ERROR {context}: {ex}");
+	}
 
-    static void Write(string line)
-    {
-        try
-        {
-            lock (Gate) // the guard thread, the keyboard thread and crash handlers log too
-            {
-                Directory.CreateDirectory(DockConfig.Folder);
-                var path = Path.Combine(DockConfig.Folder, "log.txt");
-                // The dock runs for weeks: keep the current log and the previous one, 1 MB each.
-                var info = new FileInfo(path);
-                if (info.Exists && info.Length > MaxBytes) File.Move(path, Path.Combine(DockConfig.Folder, "log.old.txt"), overwrite: true);
-                File.AppendAllText(path, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {line}{Environment.NewLine}");
-            }
-        }
-        catch
-        {
-            // Logging must never take the dock down.
-        }
-    }
+	public static void Info(string message)
+	{
+		Write("INFO  " + message);
+	}
+
+	private static void Write(string line)
+	{
+		try
+		{
+			lock (Gate)
+			{
+				Directory.CreateDirectory(DockConfig.Folder);
+				string text = Path.Combine(DockConfig.Folder, "log.txt");
+				FileInfo fileInfo = new FileInfo(text);
+				if (fileInfo.Exists && fileInfo.Length > 1048576)
+				{
+					File.Move(text, Path.Combine(DockConfig.Folder, "log.old.txt"), overwrite: true);
+				}
+				File.AppendAllText(text, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {line}{Environment.NewLine}");
+			}
+		}
+		catch
+		{
+		}
+	}
 }

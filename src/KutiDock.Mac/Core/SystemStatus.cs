@@ -1,297 +1,422 @@
-// Gravitone kaynak kodu (https://github.com/lupanostefano/Gravitone), Copyright (c) 2026 Stefano Lupano, MIT Lisansı.
-// Kuti Dock için uyarlandı (ad, veri klasörü, Türkçe arayüz, Kuti widget entegrasyonu). Lisans: LICENSE-Gravitone.txt
+using System;
+using System.Linq;
+using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows.Threading;
 using KutiDock.Core;
 using KutiDock.Mac.Interop;
-using static KutiDock.Mac.Interop.NativeMethods;
+using KutiDock.Mac.UI;
 
 namespace KutiDock.Mac.Core;
 
-internal enum NetworkKind { None, Ethernet, Wifi }
-
-/// <summary>
-/// What the menu bar's status icons show: output volume, network, battery, and lightweight CPU/RAM %.
-/// Volume and battery are cheap to poll; the network list is only rebuilt when Windows reports an
-/// address change. CPU/RAM uses this existing timer (no extra timer) at >= 2 s intervals and stops
-/// completely when all menu bars are hidden or paused.
-/// </summary>
 internal sealed class SystemStatus : IDisposable
 {
-    readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
-    readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
-    IMMDeviceEnumerator? _audio;
-    Guid? _wifiInterface;
-    int _ticks;
-    bool _barsVisible = true;
-    bool _paused;
-    long _lastMetricsMs = long.MinValue;
-    bool _hasCpuBaseline;
-    ulong _idle0, _kernel0, _user0;
+	private readonly DispatcherTimer _timer = new DispatcherTimer
+	{
+		Interval = TimeSpan.FromSeconds(1.0)
+	};
 
-    public SystemStatus()
-    {
-        try
-        {
-            _audio = (IMMDeviceEnumerator)new MMDeviceEnumerator();
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "Accessing the volume");
-        }
-        NetworkChange.NetworkAddressChanged += OnNetworkChanged;
-        NetworkChange.NetworkAvailabilityChanged += OnNetworkChanged;
-        _timer.Tick += (_, _) => Poll();
-        RefreshNetwork();
-        Poll();
-        _timer.Start();
-    }
+	private readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
 
-    public event Action? Changed;
+	private readonly AgyUsageService _agy = new AgyUsageService();
 
-    /// <summary>0..1, or null without an output device.</summary>
-    public double? Volume { get; private set; }
-    public bool Muted { get; private set; }
+	private IMMDeviceEnumerator? _audio;
 
-    public NetworkKind Network { get; private set; }
-    /// <summary>Wi-Fi signal 0..100.</summary>
-    public int WifiSignal { get; private set; }
+	private Guid? _wifiInterface;
 
-    public bool HasBattery { get; private set; }
-    /// <summary>0..100, or null when unknown.</summary>
-    public int? BatteryPercent { get; private set; }
-    public bool Charging { get; private set; }
+	private int _ticks;
 
-    /// <summary>0..100 veya ilk 2 sn delta ölçümü beklenirken null.</summary>
-    public int? CpuPercent { get; private set; }
-    /// <summary>0..100 veya okunamadıysa null.</summary>
-    public int? RamPercent { get; private set; }
-    public ulong RamUsedBytes { get; private set; }
-    public ulong RamTotalBytes { get; private set; }
+	private bool _barsVisible = true;
 
-    public void Dispose()
-    {
-        _disposed = true;
-        _timer.Stop();
-        NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
-        NetworkChange.NetworkAvailabilityChanged -= OnNetworkChanged;
-        if (_audio is not null) Marshal.ReleaseComObject(_audio);
-        _audio = null;
-        if (_wlan != IntPtr.Zero) WlanCloseHandle(_wlan, IntPtr.Zero);
-        _wlan = IntPtr.Zero;
-    }
+	private bool _paused;
 
-    bool _disposed;
-    IntPtr _wlan;
+	private long _lastMetricsMs = long.MinValue;
 
-    /// <summary>Stops polling while nobody can see the icons (screen off, session locked).</summary>
-    public void SetPaused(bool paused)
-    {
-        if (_disposed) return;
-        _paused = paused;
-        if (paused)
-        {
-            _hasCpuBaseline = false;
-            _timer.Stop();
-        }
-        else if (!_timer.IsEnabled)
-        {
-            _timer.Start();
-        }
-    }
+	private bool _hasCpuBaseline;
 
-    /// <summary>Tam ekranda tüm çubuklar gizliyken CPU/RAM örneklemesini durdurur.</summary>
-    public void SetBarsVisible(bool visible)
-    {
-        if (_disposed || _barsVisible == visible) return;
-        _barsVisible = visible;
-        if (!visible) _hasCpuBaseline = false;
-    }
+	private ulong _idle0;
 
-    void OnNetworkChanged(object? sender, EventArgs e) => _dispatcher.BeginInvoke(() =>
-    {
-        if (_disposed) return;
-        RefreshNetwork();
-        Changed?.Invoke();
-    });
+	private ulong _kernel0;
 
-    /// <summary>Reads everything again; with <paramref name="force"/> the network too, and listeners are told even if nothing changed.</summary>
-    public void Poll(bool force)
-    {
-        if (_disposed) return;
-        if (force) RefreshNetwork();
-        Poll();
-        if (force) Changed?.Invoke();
-    }
+	private ulong _user0;
 
-    void Poll()
-    {
-        var before = (Volume, Muted, WifiSignal, HasBattery, BatteryPercent, Charging, CpuPercent, RamPercent);
-        ReadVolume();
-        ReadBattery();
-        // Signal strength moves slowly; every few seconds is plenty.
-        if (Network == NetworkKind.Wifi && _ticks++ % 5 == 0) WifiSignal = ReadWifiSignal();
-        SampleMetricsIfAllowed();
-        if (before != (Volume, Muted, WifiSignal, HasBattery, BatteryPercent, Charging, CpuPercent, RamPercent)) Changed?.Invoke();
-    }
+	private bool _disposed;
 
-    void SampleMetricsIfAllowed()
-    {
-        long now = Environment.TickCount64;
-        if (!SystemMetricsPolicy.ShouldSample(_barsVisible, _paused, now, _lastMetricsMs))
-            return;
+	private nint _wlan;
 
-        _lastMetricsMs = now;
-        try
-        {
-            if (GetSystemTimes(out var idle1, out var kernel1, out var user1))
-            {
-                ulong i1 = idle1.Value, k1 = kernel1.Value, u1 = user1.Value;
-                if (_hasCpuBaseline)
-                {
-                    double cpu = Format.CpuPercent(_idle0, _kernel0, _user0, i1, k1, u1);
-                    CpuPercent = Math.Clamp((int)Math.Round(cpu), 0, 100);
-                }
-                _idle0 = i1;
-                _kernel0 = k1;
-                _user0 = u1;
-                _hasCpuBaseline = true;
-            }
-            var mem = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
-            if (GlobalMemoryStatusEx(ref mem))
-            {
-                RamPercent = (int)Math.Clamp(mem.dwMemoryLoad, 0, 100);
-                RamTotalBytes = mem.ullTotalPhys;
-                RamUsedBytes = mem.ullTotalPhys >= mem.ullAvailPhys ? mem.ullTotalPhys - mem.ullAvailPhys : 0;
-            }
-        }
-        catch (Exception) { }
-    }
+	public double? Volume { get; private set; }
 
-    void ReadVolume()
-    {
-        IMMDevice? device = null;
-        object? endpoint = null;
-        try
-        {
-            // The default device changes (headphones plugged in), so it is looked up every time.
-            if (_audio is null || _audio.GetDefaultAudioEndpoint(eRender, eMultimedia, out device) != 0)
-            {
-                Volume = null;
-                return;
-            }
-            var iid = typeof(IAudioEndpointVolume).GUID;
-            if (device.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out endpoint) != 0) return;
-            var volume = (IAudioEndpointVolume)endpoint;
-            if (volume.GetMasterVolumeLevelScalar(out float level) == 0) Volume = level;
-            if (volume.GetMute(out bool muted) == 0) Muted = muted;
-        }
-        catch (Exception)
-        {
-            Volume = null;
-        }
-        finally
-        {
-            if (endpoint is not null) Marshal.ReleaseComObject(endpoint);
-            if (device is not null) Marshal.ReleaseComObject(device);
-        }
-    }
+	public bool Muted { get; private set; }
 
-    void ReadBattery()
-    {
-        if (!GetSystemPowerStatus(out var s) || s.BatteryFlag == BATTERY_FLAG_NO_BATTERY || s.BatteryFlag == BATTERY_FLAG_UNKNOWN)
-        {
-            HasBattery = false;
-            return;
-        }
-        HasBattery = true;
-        BatteryPercent = s.BatteryLifePercent <= 100 ? s.BatteryLifePercent : null;
-        Charging = s.ACLineStatus == 1;
-    }
+	public NetworkKind Network { get; private set; }
 
-    /// <summary>The best active connection: a wired one wins over Wi-Fi, as on the taskbar.</summary>
-    void RefreshNetwork()
-    {
-        var kind = NetworkKind.None;
-        try
-        {
-            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
-            {
-                if (nic.OperationalStatus != OperationalStatus.Up) continue;
-                if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
-                // No gateway: a virtual switch or a cable to nothing, not a way out.
-                if (!nic.GetIPProperties().GatewayAddresses.Any(g =>
-                        g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(System.Net.IPAddress.Any)))
-                    continue;
-                if (nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211)
-                {
-                    if (kind == NetworkKind.None) kind = NetworkKind.Wifi;
-                }
-                else
-                {
-                    kind = NetworkKind.Ethernet;
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "Reading network connections");
-        }
-        Network = kind;
-        _wifiInterface = null;
-        WifiSignal = kind == NetworkKind.Wifi ? ReadWifiSignal() : 0;
-    }
+	public int WifiSignal { get; private set; }
 
-    int ReadWifiSignal()
-    {
-        // One WLAN session for the whole run: opening one every few seconds costs more than the query.
-        if (_wlan == IntPtr.Zero && WlanOpenHandle(2, IntPtr.Zero, out _, out _wlan) != 0)
-        {
-            _wlan = IntPtr.Zero;
-            return 100;
-        }
-        _wifiInterface ??= ConnectedWifiInterface(_wlan);
-        if (_wifiInterface is not Guid guid) return 100;
-        if (WlanQueryInterface(_wlan, ref guid, WLAN_INTF_OPCODE_CURRENT_CONNECTION, IntPtr.Zero,
-                out uint size, out var data, IntPtr.Zero) != 0)
-        {
-            // The adapter went away (or the service restarted): start over next time.
-            _wifiInterface = null;
-            WlanCloseHandle(_wlan, IntPtr.Zero);
-            _wlan = IntPtr.Zero;
-            return 100;
-        }
-        try
-        {
-            return size > WLAN_SIGNAL_QUALITY_OFFSET ? Math.Clamp(Marshal.ReadInt32(data, WLAN_SIGNAL_QUALITY_OFFSET), 0, 100) : 100;
-        }
-        finally
-        {
-            WlanFreeMemory(data);
-        }
-    }
+	public bool HasBattery { get; private set; }
 
-    static Guid? ConnectedWifiInterface(IntPtr handle)
-    {
-        if (WlanEnumInterfaces(handle, IntPtr.Zero, out var list) != 0) return null;
-        try
-        {
-            // WLAN_INTERFACE_INFO_LIST: count, index, then items of GUID + WCHAR[256] + state.
-            const int itemSize = 16 + 512 + 4;
-            int count = Marshal.ReadInt32(list);
-            for (int i = 0; i < count; i++)
-            {
-                var item = list + 8 + i * itemSize;
-                int state = Marshal.ReadInt32(item, 16 + 512);
-                if (state == 1) return Marshal.PtrToStructure<Guid>(item); // wlan_interface_state_connected
-            }
-            return null;
-        }
-        finally
-        {
-            WlanFreeMemory(list);
-        }
-    }
+	public int? BatteryPercent { get; private set; }
+
+	public bool Charging { get; private set; }
+
+	public int? CpuPercent { get; private set; }
+
+	public int? RamPercent { get; private set; }
+
+	public ulong RamUsedBytes { get; private set; }
+
+	public ulong RamTotalBytes { get; private set; }
+
+	public AgyUsageReport? Agy => _agy.Report;
+
+	public AgyUsageService AgyService => _agy;
+
+	public event Action? Changed;
+
+	public SystemStatus()
+	{
+		try
+		{
+			_audio = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+		}
+		catch (Exception ex)
+		{
+			Log.Error(ex, "Accessing the volume");
+		}
+		_agy.Changed += delegate
+		{
+			_dispatcher.BeginInvoke((Action)delegate
+			{
+				if (!_disposed)
+				{
+					this.Changed?.Invoke();
+				}
+			});
+		};
+		_agy.ReadCache(force: true);
+		NetworkChange.NetworkAddressChanged += OnNetworkChanged;
+		NetworkChange.NetworkAvailabilityChanged += OnNetworkChanged;
+		_timer.Tick += delegate
+		{
+			Poll();
+		};
+		RefreshNetwork();
+		Poll();
+		_timer.Start();
+	}
+
+	public void Dispose()
+	{
+		_disposed = true;
+		_timer.Stop();
+		NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
+		NetworkChange.NetworkAvailabilityChanged -= OnNetworkChanged;
+		if (_audio != null)
+		{
+			Marshal.ReleaseComObject(_audio);
+		}
+		_audio = null;
+		if (_wlan != IntPtr.Zero)
+		{
+			NativeMethods.WlanCloseHandle(_wlan, IntPtr.Zero);
+		}
+		_wlan = IntPtr.Zero;
+	}
+
+	public void SetPaused(bool paused)
+	{
+		if (!_disposed)
+		{
+			_paused = paused;
+			if (paused)
+			{
+				_hasCpuBaseline = false;
+				_timer.Stop();
+			}
+			else if (!_timer.IsEnabled)
+			{
+				_timer.Start();
+			}
+		}
+	}
+
+	public void SetBarsVisible(bool visible)
+	{
+		if (!_disposed && _barsVisible != visible)
+		{
+			_barsVisible = visible;
+			if (!visible)
+			{
+				_hasCpuBaseline = false;
+			}
+		}
+	}
+
+	public Task<AgyUsageReport?> RefreshAgyForPanelAsync()
+	{
+		return _agy.RefreshForPanelAsync(forceIfMissing: true);
+	}
+
+	private void OnNetworkChanged(object? sender, EventArgs e)
+	{
+		_dispatcher.BeginInvoke((Action)delegate
+		{
+			if (!_disposed)
+			{
+				RefreshNetwork();
+				this.Changed?.Invoke();
+			}
+		});
+	}
+
+	public void Poll(bool force)
+	{
+		if (!_disposed)
+		{
+			if (force)
+			{
+				RefreshNetwork();
+			}
+			Poll();
+			if (force)
+			{
+				this.Changed?.Invoke();
+			}
+		}
+	}
+
+	private void Poll()
+	{
+		(double?, bool, int, bool, int?, bool, int?, int?, AgyUsageReport?) valueTuple = (Volume, Muted, WifiSignal, HasBattery, BatteryPercent, Charging, CpuPercent, RamPercent, Agy);
+		ReadVolume();
+		ReadBattery();
+		if (Network == NetworkKind.Wifi && _ticks++ % 5 == 0)
+		{
+			WifiSignal = ReadWifiSignal();
+		}
+		SampleMetricsIfAllowed();
+		PollAgyIfVisible();
+		(double?, bool, int, bool, int?, bool, int?, int?, AgyUsageReport) tuple = valueTuple;
+		double? volume = Volume;
+		bool muted = Muted;
+		int wifiSignal = WifiSignal;
+		bool hasBattery = HasBattery;
+		int? batteryPercent = BatteryPercent;
+		bool charging = Charging;
+		int? cpuPercent = CpuPercent;
+		int? ramPercent = RamPercent;
+		AgyUsageReport agy = Agy;
+		if (tuple.Item1 != volume || tuple.Item2 != muted || tuple.Item3 != wifiSignal || tuple.Item4 != hasBattery || tuple.Item5 != batteryPercent || tuple.Item6 != charging || tuple.Item7 != cpuPercent || tuple.Rest.Item1 != ramPercent || tuple.Rest.Item2 != agy)
+		{
+			this.Changed?.Invoke();
+		}
+	}
+
+	private void PollAgyIfVisible()
+	{
+		bool isOpen = ControlPanelWindow.IsOpen;
+		bool pillVisible = _barsVisible && !_paused && (_agy.Report?.HasData ?? false);
+		if (!_paused && (isOpen || _barsVisible))
+		{
+			_agy.ReadCache();
+			_agy.MaybeRefreshCliInBackground(isOpen, pillVisible, _paused);
+		}
+	}
+
+	private void SampleMetricsIfAllowed()
+	{
+		long tickCount = Environment.TickCount64;
+		if (!SystemMetricsPolicy.ShouldSample(_barsVisible, _paused, tickCount, _lastMetricsMs))
+		{
+			return;
+		}
+		_lastMetricsMs = tickCount;
+		try
+		{
+			if (NativeMethods.GetSystemTimes(out var idleTime, out var kernelTime, out var userTime))
+			{
+				ulong value = idleTime.Value;
+				ulong value2 = kernelTime.Value;
+				ulong value3 = userTime.Value;
+				if (_hasCpuBaseline)
+				{
+					double a = Format.CpuPercent(_idle0, _kernel0, _user0, value, value2, value3);
+					CpuPercent = Math.Clamp((int)Math.Round(a), 0, 100);
+				}
+				_idle0 = value;
+				_kernel0 = value2;
+				_user0 = value3;
+				_hasCpuBaseline = true;
+			}
+			NativeMethods.MEMORYSTATUSEX buffer = new NativeMethods.MEMORYSTATUSEX
+			{
+				dwLength = (uint)Marshal.SizeOf<NativeMethods.MEMORYSTATUSEX>()
+			};
+			if (NativeMethods.GlobalMemoryStatusEx(ref buffer))
+			{
+				RamPercent = (int)Math.Clamp(buffer.dwMemoryLoad, 0u, 100u);
+				RamTotalBytes = buffer.ullTotalPhys;
+				RamUsedBytes = ((buffer.ullTotalPhys >= buffer.ullAvailPhys) ? (buffer.ullTotalPhys - buffer.ullAvailPhys) : 0);
+			}
+		}
+		catch (Exception)
+		{
+		}
+	}
+
+	private void ReadVolume()
+	{
+		IMMDevice device = null;
+		object endpoint = null;
+		try
+		{
+			if (_audio == null || _audio.GetDefaultAudioEndpoint(0, 1, out device) != 0)
+			{
+				Volume = null;
+				return;
+			}
+			Guid iid = typeof(IAudioEndpointVolume).GUID;
+			if (device.Activate(ref iid, 23, IntPtr.Zero, out endpoint) == 0)
+			{
+				IAudioEndpointVolume obj = (IAudioEndpointVolume)endpoint;
+				if (obj.GetMasterVolumeLevelScalar(out var level) == 0)
+				{
+					Volume = level;
+				}
+				if (obj.GetMute(out var mute) == 0)
+				{
+					Muted = mute;
+				}
+			}
+		}
+		catch (Exception)
+		{
+			Volume = null;
+		}
+		finally
+		{
+			if (endpoint != null)
+			{
+				Marshal.ReleaseComObject(endpoint);
+			}
+			if (device != null)
+			{
+				Marshal.ReleaseComObject(device);
+			}
+		}
+	}
+
+	private void ReadBattery()
+	{
+		if (!NativeMethods.GetSystemPowerStatus(out var status) || status.BatteryFlag == 128 || status.BatteryFlag == byte.MaxValue)
+		{
+			HasBattery = false;
+			return;
+		}
+		HasBattery = true;
+		BatteryPercent = ((status.BatteryLifePercent <= 100) ? new int?(status.BatteryLifePercent) : ((int?)null));
+		Charging = status.ACLineStatus == 1;
+	}
+
+	private void RefreshNetwork()
+	{
+		NetworkKind networkKind = NetworkKind.None;
+		try
+		{
+			NetworkInterface[] allNetworkInterfaces = NetworkInterface.GetAllNetworkInterfaces();
+			foreach (NetworkInterface networkInterface in allNetworkInterfaces)
+			{
+				if (networkInterface.OperationalStatus != OperationalStatus.Up)
+				{
+					continue;
+				}
+				NetworkInterfaceType networkInterfaceType = networkInterface.NetworkInterfaceType;
+				bool flag = ((networkInterfaceType == NetworkInterfaceType.Loopback || networkInterfaceType == NetworkInterfaceType.Tunnel) ? true : false);
+				if (flag || !networkInterface.GetIPProperties().GatewayAddresses.Any((GatewayIPAddressInformation g) => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any)))
+				{
+					continue;
+				}
+				if (networkInterface.NetworkInterfaceType == NetworkInterfaceType.Wireless80211)
+				{
+					if (networkKind == NetworkKind.None)
+					{
+						networkKind = NetworkKind.Wifi;
+					}
+				}
+				else
+				{
+					networkKind = NetworkKind.Ethernet;
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			Log.Error(ex, "Reading network connections");
+		}
+		Network = networkKind;
+		_wifiInterface = null;
+		WifiSignal = ((networkKind == NetworkKind.Wifi) ? ReadWifiSignal() : 0);
+	}
+
+	private int ReadWifiSignal()
+	{
+		if (_wlan == IntPtr.Zero && NativeMethods.WlanOpenHandle(2u, IntPtr.Zero, out var _, out _wlan) != 0)
+		{
+			_wlan = IntPtr.Zero;
+			return 100;
+		}
+		Guid? wifiInterface = _wifiInterface;
+		if (!wifiInterface.HasValue)
+		{
+			_wifiInterface = ConnectedWifiInterface(_wlan);
+		}
+		wifiInterface = _wifiInterface;
+		if (wifiInterface.HasValue)
+		{
+			Guid interfaceGuid = wifiInterface.GetValueOrDefault();
+			if (NativeMethods.WlanQueryInterface(_wlan, ref interfaceGuid, 7, IntPtr.Zero, out var dataSize, out var data, IntPtr.Zero) != 0)
+			{
+				_wifiInterface = null;
+				NativeMethods.WlanCloseHandle(_wlan, IntPtr.Zero);
+				_wlan = IntPtr.Zero;
+				return 100;
+			}
+			try
+			{
+				return (dataSize > 576) ? Math.Clamp(Marshal.ReadInt32(data, 576), 0, 100) : 100;
+			}
+			finally
+			{
+				NativeMethods.WlanFreeMemory(data);
+			}
+		}
+		return 100;
+	}
+
+	private static Guid? ConnectedWifiInterface(nint handle)
+	{
+		if (NativeMethods.WlanEnumInterfaces(handle, IntPtr.Zero, out var interfaceList) != 0)
+		{
+			return null;
+		}
+		try
+		{
+			int num = Marshal.ReadInt32(interfaceList);
+			for (int i = 0; i < num; i++)
+			{
+				nint ptr = interfaceList + 8 + i * 532;
+				if (Marshal.ReadInt32(ptr, 528) == 1)
+				{
+					return Marshal.PtrToStructure<Guid>(ptr);
+				}
+			}
+			return null;
+		}
+		finally
+		{
+			NativeMethods.WlanFreeMemory(interfaceList);
+		}
+	}
 }

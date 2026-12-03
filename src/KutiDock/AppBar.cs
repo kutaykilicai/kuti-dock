@@ -1,196 +1,364 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using KutiDock.Core;
+using KutiDock.Mac.Core;
 
-namespace KutiDock
+namespace KutiDock;
+
+internal sealed class AppBar
 {
-    /// <summary>
-    /// Kabuk "AppBar" kaydı: ekranın kenarında dock için yer ayırır; büyütülen pencereler dock'un altına girmez.
-    /// Ayrıca Windows görev çubuğunu (isteğe bağlı) otomatik gizler ve çıkışta eski hâline döndürür.
-    /// </summary>
-    internal sealed class AppBar
-    {
-        readonly IntPtr _hwnd; bool _registered; Native.RECT _rc;
-        public AppBar(IntPtr hwnd) { _hwnd = hwnd; }
+	private readonly nint _hwnd;
 
-        Native.APPBARDATA Data() => new() { cbSize = Marshal.SizeOf<Native.APPBARDATA>(), hWnd = _hwnd };
+	private bool _registered;
 
-        public void Reserve(bool top, int heightPx)
-        {
-            var d = Data();
-            if (!_registered) { d.uCallbackMessage = 0x0400 + 77; Native.SHAppBarMessage(Native.ABM_NEW, ref d); _registered = true; }
-            int sw = (int)Math.Round(SystemParameters.PrimaryScreenWidth * Dpi().x), sh = (int)Math.Round(SystemParameters.PrimaryScreenHeight * Dpi().y);
-            d.uEdge = top ? Native.ABE_TOP : Native.ABE_BOTTOM;
-            d.rc = new Native.RECT { Left = 0, Right = sw, Top = top ? 0 : sh - heightPx, Bottom = top ? heightPx : sh };
-            Native.SHAppBarMessage(Native.ABM_QUERYPOS, ref d);
-            if (top) d.rc.Bottom = d.rc.Top + heightPx; else d.rc.Top = d.rc.Bottom - heightPx;
-            Native.SHAppBarMessage(Native.ABM_SETPOS, ref d);
-            _rc = d.rc;
-            DockReserve = B(_rc);
-        }
+	private Native.RECT _rc;
 
-        (double x, double y) Dpi()
-        {
-            var src = System.Windows.Interop.HwndSource.FromHwnd(_hwnd);
-            var m = src?.CompositionTarget?.TransformToDevice;
-            return m.HasValue ? (m.Value.M11, m.Value.M22) : (1, 1);
-        }
+	private static int? _originalState;
 
-        /// <summary>Ayrılan alan (WPF birimleri).</summary>
-        public Rect? ReservedRect(double sx, double sy) =>
-            _registered ? new Rect(_rc.Left / sx, _rc.Top / sy, (_rc.Right - _rc.Left) / sx, (_rc.Bottom - _rc.Top) / sy) : null;
+	private static bool _fallback;
 
-        public void Remove()
-        {
-            if (!_registered) return;
-            var d = Data(); Native.SHAppBarMessage(Native.ABM_REMOVE, ref d); _registered = false;
-            DockReserve = null;
-        }
+	private static DispatcherTimer _poll;
 
-        // ---- Windows görev çubuğu ----
-        // Önce Windows'un kendi ayarı denenir (ABM_SETSTATE / ABS_AUTOHIDE). Windows 11 25H2'de bu çağrı
-        // "başarılı" dönüp hiçbir şey değiştirmeyebiliyor (test PC'sinde durum 0 kaldı). O zaman yedek yol:
-        // tüm görev çubukları (Shell_TrayWnd + her monitördeki Shell_SecondaryTrayWnd) gizlenir ve fare
-        // çubuğun bulunduğu ekran kenarına (üst/alt/sol/sağ) gelince geri gösterilir. Explorer yeniden
-        // başlatılmaz, kayıt defteri değişmez; çıkışta her şey açılıştaki hâline döner.
-        static int? _originalState;
-        static bool _fallback;
-        static System.Windows.Threading.DispatcherTimer _poll;
-        static readonly System.Collections.Generic.HashSet<IntPtr> _hiddenBars = new();
-        static bool _revealed;
-        /// <summary>Dock'un AppBar ile ayırdığı alan (piksel); ayırma kapalıysa null.</summary>
-        static KutiDock.Core.Box? DockReserve;
-        static DateTime _lastReclaim;
+	private static readonly HashSet<nint> _hiddenBars = new HashSet<nint>();
 
-        static Native.APPBARDATA TrayData() => new() { cbSize = Marshal.SizeOf<Native.APPBARDATA>(), hWnd = KutiDock.Mac.Core.TaskbarState.FindExplorerTray() };
-        static int GetState() { var d = TrayData(); return (int)Native.SHAppBarMessage(Native.ABM_GETSTATE, ref d).ToUInt32(); }
-        static void SetState(int st) { var d = TrayData(); d.lParam = new IntPtr(st); Native.SHAppBarMessage(Native.ABM_SETSTATE, ref d); }
+	private static bool _revealed;
 
-        public static void SetTaskbarAutoHide(bool on)
-        {
-            int state = GetState();
-            _originalState ??= state;
-            if (!on) { RestoreTaskbar(); return; }
-            if ((state & Native.ABS_AUTOHIDE) != 0) return; // zaten otomatik gizli
-            SetState(state | Native.ABS_AUTOHIDE);
-            if ((GetState() & Native.ABS_AUTOHIDE) != 0) return; // Windows ayarı işe yaradı
-            StartFallback();
-        }
+	private static Box? DockReserve;
 
-        /// <summary>Kuti Dock kapanırken görev çubuğunu açılıştaki hâline döndürür.</summary>
-        public static void RestoreTaskbar()
-        {
-            StopFallback();
-            if (_originalState is { } o && GetState() != o) SetState(o);
-        }
+	private static DateTime _lastReclaim;
 
-        /// <summary>Önceki bir çalışma çökerek görev çubuklarını gizli bıraktıysa geri getirir.</summary>
-        public static void ShowAllTaskbars()
-        {
-            foreach (var h in Taskbars()) if (!Native.IsWindowVisible(h)) Native.ShowWindow(h, Native.SW_SHOWNA);
-        }
+	public AppBar(nint hwnd)
+	{
+		_hwnd = hwnd;
+	}
 
-        static System.Collections.Generic.List<IntPtr> Taskbars()
-        {
-            var list = new System.Collections.Generic.List<IntPtr>();
-            Native.EnumWindows((h, _) =>
-            {
-                var c = Native.ClassName(h);
-                // Menü çubuğunun kendi tepsi penceresi (bu süreç) görev çubuğu değildir
-                if ((c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd") && Native.GetWindowThreadProcessId(h, out uint pid) != 0 && pid != Environment.ProcessId) list.Add(h);
-                return true;
-            }, IntPtr.Zero);
-            return list;
-        }
+	private Native.APPBARDATA Data()
+	{
+		return new Native.APPBARDATA
+		{
+			cbSize = Marshal.SizeOf<Native.APPBARDATA>(),
+			hWnd = _hwnd
+		};
+	}
 
-        static void StartFallback()
-        {
-            _fallback = true;
-            HideBars();
-            ReclaimWorkArea();
-            _poll ??= new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
-            _poll.Tick -= Poll; _poll.Tick += Poll;
-            _poll.Start();
-        }
+	public void Reserve(bool top, int heightPx)
+	{
+		Native.APPBARDATA d = Data();
+		if (!_registered)
+		{
+			d.uCallbackMessage = 1101u;
+			Native.SHAppBarMessage(0u, ref d);
+			_registered = true;
+		}
+		int right = (int)Math.Round(SystemParameters.PrimaryScreenWidth * Dpi().x);
+		int num = (int)Math.Round(SystemParameters.PrimaryScreenHeight * Dpi().y);
+		d.uEdge = (top ? 1u : 3u);
+		d.rc = new Native.RECT
+		{
+			Left = 0,
+			Right = right,
+			Top = ((!top) ? (num - heightPx) : 0),
+			Bottom = (top ? heightPx : num)
+		};
+		Native.SHAppBarMessage(2u, ref d);
+		if (top)
+		{
+			d.rc.Bottom = d.rc.Top + heightPx;
+		}
+		else
+		{
+			d.rc.Top = d.rc.Bottom - heightPx;
+		}
+		Native.SHAppBarMessage(3u, ref d);
+		_rc = d.rc;
+		DockReserve = B(_rc);
+	}
 
-        static void StopFallback()
-        {
-            if (!_fallback) return;
-            _fallback = false; _poll?.Stop();
-            foreach (var h in _hiddenBars) Native.ShowWindow(h, Native.SW_SHOWNA);
-            _hiddenBars.Clear(); _revealed = false;
-            // Görev çubuklarının alanını geri ver (Explorer kendisi yeniden hesaplamayabilir)
-            foreach (var h in Taskbars())
-                if (Native.GetWindowRect(h, out var r) && Monitor(h, out var mon, out var work))
-                    SetWork(work, KutiDock.Core.WorkArea.Subtract(KutiDock.Core.WorkArea.WhileTaskbarHidden(mon, DockReserve), B(r), mon));
-        }
+	private (double x, double y) Dpi()
+	{
+		Matrix? matrix = HwndSource.FromHwnd(_hwnd)?.CompositionTarget?.TransformToDevice;
+		if (!matrix.HasValue)
+		{
+			return (x: 1.0, y: 1.0);
+		}
+		return (x: matrix.Value.M11, y: matrix.Value.M22);
+	}
 
-        static void HideBars()
-        {
-            foreach (var h in Taskbars())
-                if (Native.IsWindowVisible(h)) { Native.ShowWindow(h, Native.SW_HIDE); _hiddenBars.Add(h); }
-            _revealed = false;
-        }
+	public Rect? ReservedRect(double sx, double sy)
+	{
+		if (!_registered)
+		{
+			return null;
+		}
+		return new Rect((double)_rc.Left / sx, (double)_rc.Top / sy, (double)(_rc.Right - _rc.Left) / sx, (double)(_rc.Bottom - _rc.Top) / sy);
+	}
 
-        /// <summary>
-        /// Gizlenen görev çubuğu, gizli pencere olsa da ekranda alanını (48 px) ayırmaya devam eder; büyütülen pencereler
-        /// boş bir şerit bırakır. Gizliyken her monitörün çalışma alanı monitörün tamamına (eksi dock'un ayırdığı alan) çekilir.
-        /// </summary>
-        static void ReclaimWorkArea()
-        {
-            foreach (var h in Taskbars())
-                if (Monitor(h, out var mon, out var work))
-                    SetWork(work, KutiDock.Core.WorkArea.WhileTaskbarHidden(mon, DockReserve));
-        }
+	public void Remove()
+	{
+		if (_registered)
+		{
+			Native.APPBARDATA d = Data();
+			Native.SHAppBarMessage(1u, ref d);
+			_registered = false;
+			DockReserve = null;
+		}
+	}
 
-        static bool Monitor(IntPtr h, out KutiDock.Core.Box mon, out KutiDock.Core.Box work)
-        {
-            var mi = new Native.MONITORINFO { cbSize = Marshal.SizeOf<Native.MONITORINFO>() };
-            bool ok = Native.GetMonitorInfo(Native.MonitorFromWindow(h, 2), ref mi);
-            mon = B(mi.rcMonitor); work = B(mi.rcWork);
-            return ok;
-        }
+	private static Native.APPBARDATA TrayData()
+	{
+		return new Native.APPBARDATA
+		{
+			cbSize = Marshal.SizeOf<Native.APPBARDATA>(),
+			hWnd = TaskbarState.FindExplorerTray()
+		};
+	}
 
-        static void SetWork(KutiDock.Core.Box current, KutiDock.Core.Box want)
-        {
-            if (current == want) return;
-            var rc = new Native.RECT { Left = want.Left, Top = want.Top, Right = want.Right, Bottom = want.Bottom };
-            Native.SystemParametersInfo(Native.SPI_SETWORKAREA, 0, ref rc, Native.SPIF_SENDCHANGE);
-        }
+	private static int GetState()
+	{
+		Native.APPBARDATA d = TrayData();
+		return (int)((UIntPtr)Native.SHAppBarMessage(4u, ref d)).ToUInt32();
+	}
 
-        static KutiDock.Core.Box B(Native.RECT r) => new(r.Left, r.Top, r.Right, r.Bottom);
+	private static void SetState(int st)
+	{
+		Native.APPBARDATA d = TrayData();
+		d.lParam = new IntPtr(st);
+		Native.SHAppBarMessage(10u, ref d);
+	}
 
-        static void Poll(object sender, EventArgs e)
-        {
-            // Dock'un Başlat düğmesi menüyü açarken görev çubuğu gösterilmez (yalnızca Başlat menüsü)
-            if (TaskbarRemover.Suppressing || TaskbarRemover.Active) return;
-            if (!Native.GetCursorPos(out var p)) return;
-            var bars = Taskbars();
-            bool hover = false;
-            foreach (var h in bars)
-            {
-                if (!Native.GetWindowRect(h, out var r)) continue;
-                var mi = new Native.MONITORINFO { cbSize = Marshal.SizeOf<Native.MONITORINFO>() };
-                if (!Native.GetMonitorInfo(Native.MonitorFromWindow(h, 2), ref mi)) continue;
-                if (KutiDock.Core.TaskbarGeometry.TriggerStrip(B(r), B(mi.rcMonitor)).Contains(p.X, p.Y) || (_revealed && B(r).Contains(p.X, p.Y, 8))) { hover = true; break; }
-            }
-            // Başlat menüsü, bildirim alanı taşması vb. açıkken çubuk açık kalır
-            var fg = Native.ClassName(Native.GetForegroundWindow());
-            bool shellUi = fg is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "NotifyIconOverflowWindow" or "TopLevelWindowForOverflowXamlIsland" or "Windows.UI.Core.CoreWindow" or "Xaml_WindowedPopupClass";
-            bool keep = hover || shellUi;
-            if (keep && !_revealed)
-            {
-                foreach (var h in bars) { Native.ShowWindow(h, Native.SW_SHOWNA); _hiddenBars.Add(h); }
-                _revealed = true;
-            }
-            else if (!keep)
-            {
-                // Explorer bir çubuğu kendiliğinden geri gösterirse (ör. yeni monitör) tekrar gizle
-                foreach (var h in bars) if (Native.IsWindowVisible(h)) { Native.ShowWindow(h, Native.SW_HIDE); _hiddenBars.Add(h); }
-                _revealed = false;
-                // Explorer alanı geri alırsa yeniden ayarla; ayar yayını sık olmasın diye en çok saniyede bir
-                if (DateTime.Now - _lastReclaim > TimeSpan.FromSeconds(1)) { _lastReclaim = DateTime.Now; ReclaimWorkArea(); }
-            }
-        }
-    }
+	public static void SetTaskbarAutoHide(bool on)
+	{
+		int state = GetState();
+		int valueOrDefault = _originalState.GetValueOrDefault();
+		if (!_originalState.HasValue)
+		{
+			valueOrDefault = state;
+			_originalState = valueOrDefault;
+		}
+		if (!on)
+		{
+			RestoreTaskbar();
+		}
+		else if ((state & 1) == 0)
+		{
+			SetState(state | 1);
+			if ((GetState() & 1) == 0)
+			{
+				StartFallback();
+			}
+		}
+	}
+
+	public static void RestoreTaskbar()
+	{
+		StopFallback();
+		int? originalState = _originalState;
+		if (originalState.HasValue)
+		{
+			int valueOrDefault = originalState.GetValueOrDefault();
+			if (GetState() != valueOrDefault)
+			{
+				SetState(valueOrDefault);
+			}
+		}
+	}
+
+	public static void ShowAllTaskbars()
+	{
+		foreach (nint item in Taskbars())
+		{
+			if (!Native.IsWindowVisible(item))
+			{
+				Native.ShowWindow(item, 8);
+			}
+		}
+	}
+
+	private static List<nint> Taskbars()
+	{
+		List<nint> list = new List<nint>();
+		Native.EnumWindows(delegate(nint h, nint _)
+		{
+			string text = Native.ClassName(h);
+			if ((text == "Shell_TrayWnd" || text == "Shell_SecondaryTrayWnd") && Native.GetWindowThreadProcessId(h, out var pid) != 0 && pid != Environment.ProcessId)
+			{
+				list.Add(h);
+			}
+			return true;
+		}, IntPtr.Zero);
+		return list;
+	}
+
+	private static void StartFallback()
+	{
+		_fallback = true;
+		HideBars();
+		ReclaimWorkArea();
+		if (_poll == null)
+		{
+			_poll = new DispatcherTimer
+			{
+				Interval = TimeSpan.FromMilliseconds(150.0)
+			};
+		}
+		_poll.Tick -= Poll;
+		_poll.Tick += Poll;
+		_poll.Start();
+	}
+
+	private static void StopFallback()
+	{
+		if (!_fallback)
+		{
+			return;
+		}
+		_fallback = false;
+		_poll?.Stop();
+		foreach (nint hiddenBar in _hiddenBars)
+		{
+			Native.ShowWindow(hiddenBar, 8);
+		}
+		_hiddenBars.Clear();
+		_revealed = false;
+		foreach (nint item in Taskbars())
+		{
+			if (Native.GetWindowRect(item, out var r) && Monitor(item, out var mon, out var work))
+			{
+				SetWork(work, WorkArea.Subtract(WorkArea.WhileTaskbarHidden(mon, DockReserve), B(r), mon));
+			}
+		}
+	}
+
+	private static void HideBars()
+	{
+		foreach (nint item in Taskbars())
+		{
+			if (Native.IsWindowVisible(item))
+			{
+				Native.ShowWindow(item, 0);
+				_hiddenBars.Add(item);
+			}
+		}
+		_revealed = false;
+	}
+
+	private static void ReclaimWorkArea()
+	{
+		foreach (nint item in Taskbars())
+		{
+			if (Monitor(item, out var mon, out var work))
+			{
+				SetWork(work, WorkArea.WhileTaskbarHidden(mon, DockReserve));
+			}
+		}
+	}
+
+	private static bool Monitor(nint h, out Box mon, out Box work)
+	{
+		Native.MONITORINFO mi = new Native.MONITORINFO
+		{
+			cbSize = Marshal.SizeOf<Native.MONITORINFO>()
+		};
+		bool monitorInfo = Native.GetMonitorInfo(Native.MonitorFromWindow(h, 2u), ref mi);
+		mon = B(mi.rcMonitor);
+		work = B(mi.rcWork);
+		return monitorInfo;
+	}
+
+	private static void SetWork(Box current, Box want)
+	{
+		if (!(current == want))
+		{
+			Native.RECT rc = new Native.RECT
+			{
+				Left = want.Left,
+				Top = want.Top,
+				Right = want.Right,
+				Bottom = want.Bottom
+			};
+			Native.SystemParametersInfo(47u, 0u, ref rc, 2u);
+		}
+	}
+
+	private static Box B(Native.RECT r)
+	{
+		return new Box(r.Left, r.Top, r.Right, r.Bottom);
+	}
+
+	private static void Poll(object sender, EventArgs e)
+	{
+		if (TaskbarRemover.Suppressing || TaskbarRemover.Active || !Native.GetCursorPos(out var p))
+		{
+			return;
+		}
+		List<nint> list = Taskbars();
+		bool flag = false;
+		foreach (nint item in list)
+		{
+			if (Native.GetWindowRect(item, out var r))
+			{
+				Native.MONITORINFO mi = new Native.MONITORINFO
+				{
+					cbSize = Marshal.SizeOf<Native.MONITORINFO>()
+				};
+				if (Native.GetMonitorInfo(Native.MonitorFromWindow(item, 2u), ref mi) && (TaskbarGeometry.TriggerStrip(B(r), B(mi.rcMonitor)).Contains(p.X, p.Y) || (_revealed && B(r).Contains(p.X, p.Y, 8))))
+				{
+					flag = true;
+					break;
+				}
+			}
+		}
+		bool flag2;
+		switch (Native.ClassName(Native.GetForegroundWindow()))
+		{
+		case "Shell_TrayWnd":
+		case "Shell_SecondaryTrayWnd":
+		case "NotifyIconOverflowWindow":
+		case "TopLevelWindowForOverflowXamlIsland":
+		case "Windows.UI.Core.CoreWindow":
+		case "Xaml_WindowedPopupClass":
+			flag2 = true;
+			break;
+		default:
+			flag2 = false;
+			break;
+		}
+		bool flag3 = flag2;
+		bool flag4 = flag || flag3;
+		if (flag4 && !_revealed)
+		{
+			foreach (nint item2 in list)
+			{
+				Native.ShowWindow(item2, 8);
+				_hiddenBars.Add(item2);
+			}
+			_revealed = true;
+		}
+		else
+		{
+			if (flag4)
+			{
+				return;
+			}
+			foreach (nint item3 in list)
+			{
+				if (Native.IsWindowVisible(item3))
+				{
+					Native.ShowWindow(item3, 0);
+					_hiddenBars.Add(item3);
+				}
+			}
+			_revealed = false;
+			if (DateTime.Now - _lastReclaim > TimeSpan.FromSeconds(1.0))
+			{
+				_lastReclaim = DateTime.Now;
+				ReclaimWorkArea();
+			}
+		}
+	}
 }

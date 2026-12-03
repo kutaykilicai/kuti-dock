@@ -2,137 +2,233 @@ using System;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace KutiDock.Core
+namespace KutiDock.Core;
+
+public static class GeminiUsage
 {
-    /// <summary>Gemini uygulamasının kullanım sayfasındaki bir kart: yüzde ve sıfırlanma zamanı (yerel saat).</summary>
-    public sealed record GeminiLimit(double? Percent, DateTime? ResetsAt, string ResetText);
+	public const int Port = 47615;
 
-    /// <summary>Eklentinin gönderdiği kartlardan çıkan değerler. Source: "sayfa" (Kutay sayfayı açtı) ya da "arka plan".</summary>
-    public sealed record GeminiUsageData(GeminiLimit Current, GeminiLimit Weekly, DateTimeOffset At, string Source, bool BackgroundOk)
-    {
-        public string ToJson() => JsonSerializer.Serialize(this);
-        public static GeminiUsageData FromJson(string json)
-        {
-            try { return JsonSerializer.Deserialize<GeminiUsageData>(json); } catch (Exception) { return null; }
-        }
-    }
+	public const string SecretHeader = "X-KutiDock-Gizli";
 
-    /// <summary>
-    /// 1.6.16: gemini.google.com/usage sayfasındaki "Current usage" ve "Weekly limit" kartlarının metninden değer çıkarır.
-    /// Metin Kutay'ın Chrome'undaki Kuti Dock eklentisinden, yalnızca 127.0.0.1 üzerinden gelir. Sayfa saatleri tarayıcının
-    /// yerel saatidir (Kasa: Europe/Istanbul), bu yüzden ayrıca çevrilmez.
-    /// </summary>
-    public static class GeminiUsage
-    {
-        public const int Port = 47615;
-        public const string SecretHeader = "X-KutiDock-Gizli";
-        public const int MaxBody = 16 * 1024;
-        public const string StoreFile = "gemini-kullanim.json";
-        public const string SecretFile = "gemini-gizli.txt";
-        /// <summary>Eklenti klasörüne dock'un yazdığı gizli değer dosyası (repoda yok).</summary>
-        public const string ExtensionSecretFile = "dock-gizli.json";
-        public const string ExtensionFolderName = "KutiDock-Gemini-Eklenti";
-        public static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(30);
+	public const int MaxBody = 16384;
 
-        static readonly Regex CurrentHead = new(@"Current usage|Geçerli kullanım|Mevcut kullanım|Güncel kullanım", RegexOptions.IgnoreCase);
-        static readonly Regex WeeklyHead = new(@"Weekly limit|Weekly usage|Haftalık (?:sınır|limit|kullanım)", RegexOptions.IgnoreCase);
-        static readonly Regex Pct = new(@"(?:(\d{1,3}(?:[.,]\d+)?)\s*%|%\s*(\d{1,3}(?:[.,]\d+)?))");
-        static readonly Regex Time = new(@"(\d{1,2})[:.](\d{2})\s*(AM|PM|ÖÖ|ÖS)?", RegexOptions.IgnoreCase);
-        static readonly Regex ResetPart = new(@"(?:Resets?|Sıfırlan\w*|Yenilen\w*)[^\n]*|[^\n]*(?:sıfırlanır|yenilenir)", RegexOptions.IgnoreCase);
-        static readonly Regex InRel = new(@"in\s+(\d+)\s*(hours?|hrs?|h|minutes?|mins?|m)\b|(\d+)\s*(saat|dakika|dk)\s*(?:içinde|sonra)", RegexOptions.IgnoreCase);
-        static readonly string[] MonEn = { "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec" };
-        static readonly string[] MonTr = { "oca", "şub", "mar", "nis", "may", "haz", "tem", "ağu", "eyl", "eki", "kas", "ara" };
-        static readonly Regex DateEn = new(@"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})\b", RegexOptions.IgnoreCase);
-        static readonly Regex DateTr = new(@"\b(\d{1,2})\s+(Oca|Şub|Mar|Nis|May|Haz|Tem|Ağu|Eyl|Eki|Kas|Ara)\w*", RegexOptions.IgnoreCase);
+	public const string StoreFile = "gemini-kullanim.json";
 
-        /// <summary>Sayfa metninden iki kartı ayırır ve okur. İki karttan biri bile bulunamazsa null (uydurma yok).</summary>
-        public static (GeminiLimit Current, GeminiLimit Weekly)? Parse(string text, DateTime readAtLocal)
-        {
-            if (string.IsNullOrWhiteSpace(text)) return null;
-            var c = CurrentHead.Match(text); var w = WeeklyHead.Match(text);
-            if (!c.Success || !w.Success) return null;
-            string cur = c.Index < w.Index ? text[c.Index..w.Index] : text[c.Index..Math.Min(text.Length, c.Index + 300)];
-            string wk = text[w.Index..Math.Min(text.Length, w.Index + 300)];
-            if (w.Index < c.Index) wk = text[w.Index..c.Index];
-            var a = Card(cur, readAtLocal); var b = Card(wk, readAtLocal);
-            if (a.Percent == null && b.Percent == null) return null;
-            return (a, b);
-        }
+	public const string SecretFile = "gemini-gizli.txt";
 
-        static GeminiLimit Card(string s, DateTime now)
-        {
-            double? pct = null;
-            var m = Pct.Match(s);
-            if (m.Success)
-            {
-                var v = (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).Replace(',', '.');
-                if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d is >= 0 and <= 100) pct = d;
-            }
-            var r = ResetPart.Match(s);
-            string rtext = r.Success ? r.Value.Trim() : null;
-            return new GeminiLimit(pct, rtext != null ? ParseReset(rtext, now) : null, rtext);
-        }
+	public const string ExtensionSecretFile = "dock-gizli.json";
 
-        /// <summary>"Resets at 2:30 PM" (bugün; geçtiyse yarın), "Resets Nov 18 at 5:30 PM", "18 Kas 17:30", "in 3 hours".</summary>
-        public static DateTime? ParseReset(string s, DateTime now)
-        {
-            if (string.IsNullOrWhiteSpace(s)) return null;
-            var rel = InRel.Match(s);
-            if (rel.Success)
-            {
-                var n = int.Parse(rel.Groups[1].Success ? rel.Groups[1].Value : rel.Groups[3].Value, CultureInfo.InvariantCulture);
-                var unit = (rel.Groups[2].Success ? rel.Groups[2].Value : rel.Groups[4].Value).ToLowerInvariant();
-                return unit.StartsWith("h") || unit == "saat" ? now.AddHours(n) : now.AddMinutes(n);
-            }
-            var t = Time.Match(s);
-            if (!t.Success) return null;
-            int h = int.Parse(t.Groups[1].Value, CultureInfo.InvariantCulture), mi = int.Parse(t.Groups[2].Value, CultureInfo.InvariantCulture);
-            var ap = t.Groups[3].Value.ToUpperInvariant();
-            if (ap is "PM" or "ÖS" && h < 12) h += 12;
-            if (ap is "AM" or "ÖÖ" && h == 12) h = 0;
-            if (h > 23 || mi > 59) return null;
-            int? month = null, day = null;
-            var de = DateEn.Match(s);
-            if (de.Success) { month = Array.IndexOf(MonEn, de.Groups[1].Value[..3].ToLowerInvariant()) + 1; day = int.Parse(de.Groups[2].Value, CultureInfo.InvariantCulture); }
-            else
-            {
-                var dt = DateTr.Match(s);
-                if (dt.Success) { month = Array.IndexOf(MonTr, dt.Groups[2].Value[..3].ToLower(new CultureInfo("tr-TR"))) + 1; day = int.Parse(dt.Groups[1].Value, CultureInfo.InvariantCulture); }
-            }
-            if (month is { } mo && mo > 0 && day is { } dd)
-            {
-                try
-                {
-                    var res = new DateTime(now.Year, mo, dd, h, mi, 0);
-                    if (res < now.AddDays(-180)) res = res.AddYears(1);
-                    return res;
-                }
-                catch (ArgumentOutOfRangeException) { return null; }
-            }
-            var today = new DateTime(now.Year, now.Month, now.Day, h, mi, 0);
-            return today < now.AddMinutes(-1) ? today.AddDays(1) : today;
-        }
+	public const string ExtensionFolderName = "KutiDock-Gemini-Eklenti";
 
-        /// <summary>Panel satırı: "Güncel %0 · sıfırlanma 14:30" / "Haftalık %0 · sıfırlanma 18 Kas 17:30".</summary>
-        public static string Line(string name, GeminiLimit l, DateTime nowLocal)
-        {
-            if (l == null) return $"{name} —";
-            var p = l.Percent is { } v ? "%" + v.ToString("0.#", CultureInfo.InvariantCulture) : "—";
-            var r = l.ResetsAt is { } at
-                ? (at.Date == nowLocal.Date ? at.ToString("HH:mm", CultureInfo.InvariantCulture) : at.ToString("d MMM HH:mm", new CultureInfo("tr-TR")))
-                : null;
-            return r == null ? $"{name} {p}" : $"{name} {p} · sıfırlanma {r}";
-        }
+	public static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(30.0);
 
-        public static bool IsStale(GeminiUsageData d, DateTimeOffset now) => d == null || now - d.At > StaleAfter;
+	private static readonly Regex CurrentHead = new Regex("Current usage|Geçerli kullanım|Mevcut kullanım|Güncel kullanım", RegexOptions.IgnoreCase);
 
-        public static string NewSecret() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+	private static readonly Regex WeeklyHead = new Regex("Weekly limit|Weekly usage|Haftalık (?:sınır|limit|kullanım)", RegexOptions.IgnoreCase);
 
-        public static bool SecretMatches(string expected, string given) =>
-            !string.IsNullOrEmpty(expected) && given != null &&
-            CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(expected), Encoding.UTF8.GetBytes(given));
-    }
+	private static readonly Regex Pct = new Regex("(?:(\\d{1,3}(?:[.,]\\d+)?)\\s*%|%\\s*(\\d{1,3}(?:[.,]\\d+)?))");
+
+	private static readonly Regex Time = new Regex("(\\d{1,2})[:.](\\d{2})\\s*(AM|PM|ÖÖ|ÖS)?", RegexOptions.IgnoreCase);
+
+	private static readonly Regex ResetPart = new Regex("(?:Resets?|Sıfırlan\\w*|Yenilen\\w*)[^\\n]*|[^\\n]*(?:sıfırlanır|yenilenir)", RegexOptions.IgnoreCase);
+
+	private static readonly Regex InRel = new Regex("in\\s+(\\d+)\\s*(hours?|hrs?|h|minutes?|mins?|m)\\b|(\\d+)\\s*(saat|dakika|dk)\\s*(?:içinde|sonra)", RegexOptions.IgnoreCase);
+
+	private static readonly string[] MonEn = new string[12]
+	{
+		"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct",
+		"nov", "dec"
+	};
+
+	private static readonly string[] MonTr = new string[12]
+	{
+		"oca", "şub", "mar", "nis", "may", "haz", "tem", "ağu", "eyl", "eki",
+		"kas", "ara"
+	};
+
+	private static readonly Regex DateEn = new Regex("\\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\\.?\\s+(\\d{1,2})\\b", RegexOptions.IgnoreCase);
+
+	private static readonly Regex DateTr = new Regex("\\b(\\d{1,2})\\s+(Oca|Şub|Mar|Nis|May|Haz|Tem|Ağu|Eyl|Eki|Kas|Ara)\\w*", RegexOptions.IgnoreCase);
+
+	public static (GeminiLimit Current, GeminiLimit Weekly)? Parse(string text, DateTime readAtLocal)
+	{
+		if (string.IsNullOrWhiteSpace(text))
+		{
+			return null;
+		}
+		Match match = CurrentHead.Match(text);
+		Match match2 = WeeklyHead.Match(text);
+		if (!match.Success || !match2.Success)
+		{
+			return null;
+		}
+		string s;
+		int index;
+		if (match.Index >= match2.Index)
+		{
+			index = match.Index;
+			s = text.Substring(index, Math.Min(text.Length, match.Index + 300) - index);
+		}
+		else
+		{
+			index = match.Index;
+			s = text.Substring(index, match2.Index - index);
+		}
+		index = match2.Index;
+		string s2 = text.Substring(index, Math.Min(text.Length, match2.Index + 300) - index);
+		if (match2.Index < match.Index)
+		{
+			index = match2.Index;
+			s2 = text.Substring(index, match.Index - index);
+		}
+		GeminiLimit geminiLimit = Card(s, readAtLocal);
+		GeminiLimit geminiLimit2 = Card(s2, readAtLocal);
+		if (!geminiLimit.Percent.HasValue && !geminiLimit2.Percent.HasValue)
+		{
+			return null;
+		}
+		return (geminiLimit, geminiLimit2);
+	}
+
+	private static GeminiLimit Card(string s, DateTime now)
+	{
+		double? percent = null;
+		Match match = Pct.Match(s);
+		if (match.Success && double.TryParse((match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value).Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var result) && result >= 0.0 && result <= 100.0)
+		{
+			percent = result;
+		}
+		Match match2 = ResetPart.Match(s);
+		string text = (match2.Success ? match2.Value.Trim() : null);
+		return new GeminiLimit(percent, (text != null) ? ParseReset(text, now) : ((DateTime?)null), text);
+	}
+
+	public static DateTime? ParseReset(string s, DateTime now)
+	{
+		if (string.IsNullOrWhiteSpace(s))
+		{
+			return null;
+		}
+		Match match = InRel.Match(s);
+		if (match.Success)
+		{
+			int num = int.Parse(match.Groups[1].Success ? match.Groups[1].Value : match.Groups[3].Value, CultureInfo.InvariantCulture);
+			string text = (match.Groups[2].Success ? match.Groups[2].Value : match.Groups[4].Value).ToLowerInvariant();
+			return (text.StartsWith("h") || text == "saat") ? now.AddHours(num) : now.AddMinutes(num);
+		}
+		Match match2 = Time.Match(s);
+		if (!match2.Success)
+		{
+			return null;
+		}
+		int num2 = int.Parse(match2.Groups[1].Value, CultureInfo.InvariantCulture);
+		int num3 = int.Parse(match2.Groups[2].Value, CultureInfo.InvariantCulture);
+		string text2 = match2.Groups[3].Value.ToUpperInvariant();
+		bool flag = ((text2 == "PM" || text2 == "ÖS") ? true : false);
+		if (flag && num2 < 12)
+		{
+			num2 += 12;
+		}
+		flag = ((text2 == "AM" || text2 == "ÖÖ") ? true : false);
+		if (flag && num2 == 12)
+		{
+			num2 = 0;
+		}
+		if (num2 > 23 || num3 > 59)
+		{
+			return null;
+		}
+		int? num4 = null;
+		int? num5 = null;
+		Match match3 = DateEn.Match(s);
+		if (match3.Success)
+		{
+			num4 = Array.IndexOf(MonEn, match3.Groups[1].Value.Substring(0, 3).ToLowerInvariant()) + 1;
+			num5 = int.Parse(match3.Groups[2].Value, CultureInfo.InvariantCulture);
+		}
+		else
+		{
+			Match match4 = DateTr.Match(s);
+			if (match4.Success)
+			{
+				num4 = Array.IndexOf(MonTr, match4.Groups[2].Value.Substring(0, 3).ToLower(new CultureInfo("tr-TR"))) + 1;
+				num5 = int.Parse(match4.Groups[1].Value, CultureInfo.InvariantCulture);
+			}
+		}
+		if (num4.HasValue)
+		{
+			int valueOrDefault = num4.GetValueOrDefault();
+			if (valueOrDefault > 0 && num5.HasValue)
+			{
+				int valueOrDefault2 = num5.GetValueOrDefault();
+				try
+				{
+					DateTime dateTime = new DateTime(now.Year, valueOrDefault, valueOrDefault2, num2, num3, 0);
+					if (dateTime < now.AddDays(-180.0))
+					{
+						dateTime = dateTime.AddYears(1);
+					}
+					return dateTime;
+				}
+				catch (ArgumentOutOfRangeException)
+				{
+					return null;
+				}
+			}
+		}
+		DateTime dateTime2 = new DateTime(now.Year, now.Month, now.Day, num2, num3, 0);
+		return (dateTime2 < now.AddMinutes(-1.0)) ? dateTime2.AddDays(1.0) : dateTime2;
+	}
+
+	public static string Line(string name, GeminiLimit l, DateTime nowLocal)
+	{
+		if (l == null)
+		{
+			return name + " —";
+		}
+		double? percent = l.Percent;
+		string text = ((!percent.HasValue) ? "—" : ("%" + percent.GetValueOrDefault().ToString("0.#", CultureInfo.InvariantCulture)));
+		DateTime? resetsAt = l.ResetsAt;
+		object obj;
+		if (resetsAt.HasValue)
+		{
+			DateTime valueOrDefault = resetsAt.GetValueOrDefault();
+			obj = ((valueOrDefault.Date == nowLocal.Date) ? valueOrDefault.ToString("HH:mm", CultureInfo.InvariantCulture) : valueOrDefault.ToString("d MMM HH:mm", new CultureInfo("tr-TR")));
+		}
+		else
+		{
+			obj = null;
+		}
+		string text2 = (string)obj;
+		if (text2 != null)
+		{
+			return $"{name} {text} · sıfırlanma {text2}";
+		}
+		return name + " " + text;
+	}
+
+	public static bool IsStale(GeminiUsageData d, DateTimeOffset now)
+	{
+		if (!(d == null))
+		{
+			return now - d.At > StaleAfter;
+		}
+		return true;
+	}
+
+	public static string NewSecret()
+	{
+		return Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+	}
+
+	public static bool SecretMatches(string expected, string given)
+	{
+		if (!string.IsNullOrEmpty(expected) && given != null)
+		{
+			return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(expected), Encoding.UTF8.GetBytes(given));
+		}
+		return false;
+	}
 }

@@ -1,21 +1,50 @@
 namespace KutiDock.Core;
 
-/// <summary>
-/// 1.6.4: dock panelleri (Cursor/Grok Bot kullanımı, ses, disk, optimizasyon, sağ tık menüleri) dışarı tıklanınca kapanır.
-/// Dock odak almadığı için WPF'nin StaysOpen=false'u yalnızca dock içi tıklamaları görüyordu; masaüstü, başka pencere ya da
-/// ikinci monitör tıklamaları düşük seviyeli kancayla yakalanır.
-/// </summary>
 public static class OutsideClick
 {
-    public const int WM_LBUTTONDOWN = 0x201, WM_RBUTTONDOWN = 0x204, WM_MBUTTONDOWN = 0x207, WM_XBUTTONDOWN = 0x20B, WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104, VK_ESCAPE = 0x1B;
+	public const int WM_LBUTTONDOWN = 513;
 
-    public static bool IsPress(int msg) => msg is WM_LBUTTONDOWN or WM_RBUTTONDOWN or WM_MBUTTONDOWN or WM_XBUTTONDOWN;
+	public const int WM_RBUTTONDOWN = 516;
 
-    /// <summary>
-    /// Basış panel kapatsın mı: panelin/menünün kendi penceresinde (ya da alt menüsünde) değilse ve dock'un kendisinde
-    /// değilse (dock içi tıklamaları WPF zaten kapatır; panelin düğmesine basmak onu aç/kapatır).
-    /// </summary>
-    public static bool Closes(int msg, bool overOwnPopup, bool overAnchorDock) => IsPress(msg) && !overOwnPopup && !overAnchorDock;
+	public const int WM_MBUTTONDOWN = 519;
 
-    public static bool IsEscape(int msg, int vk) => (msg is WM_KEYDOWN or WM_SYSKEYDOWN) && vk == VK_ESCAPE;
+	public const int WM_XBUTTONDOWN = 523;
+
+	public const int WM_KEYDOWN = 256;
+
+	public const int WM_SYSKEYDOWN = 260;
+
+	public const int VK_ESCAPE = 27;
+
+	public static bool IsPress(int msg)
+	{
+		switch (msg)
+		{
+		case 513:
+		case 516:
+		case 519:
+		case 523:
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	public static bool Closes(int msg, bool overOwnPopup, bool overAnchorDock)
+	{
+		if (IsPress(msg) && !overOwnPopup)
+		{
+			return !overAnchorDock;
+		}
+		return false;
+	}
+
+	public static bool IsEscape(int msg, int vk)
+	{
+		if ((msg == 256 || msg == 260) ? true : false)
+		{
+			return vk == 27;
+		}
+		return false;
+	}
 }

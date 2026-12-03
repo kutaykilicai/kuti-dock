@@ -2,94 +2,170 @@ using System.Windows;
 using System.Windows.Media;
 using KutiDock.Core;
 
-namespace KutiDock
+namespace KutiDock;
+
+internal sealed class Theme
 {
-    /// <summary>Dock stilleri. "Cam" yerel akrilik + tek ton + kenar parlaması kullanır, diğerleri düz renk.</summary>
-    internal sealed class Theme
-    {
-        public Brush DockBg, SlideDockBg, DockBorder, PlateRim, TileBg, TileHover, TileBorder, Fg, FgDim, Track;
-        public Color RimTop, RimBottom;
-        public bool Blur, Glass, Dark = true, Transparency = true;
-        public int AccentColor;
-        public static readonly Brush Accent = B("#0A84FF"), Red = B("#FF453A"), Green = B("#30D158"), Orange = B("#FF9F0A"), White = B("#FFFFFF");
-        public static readonly FontFamily Font = new("Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI");
+	public Brush DockBg;
 
-        public static Theme For(DockStyle s) => s switch
-        {
-            DockStyle.Siyah => DarkTheme("#F00C0C0E", "#22FFFFFF", false),
-            DockStyle.Gece => DarkTheme("#EE0B1222", "#262E4A7A", false, tile: "#33182544", hover: "#4D22345E"),
-            DockStyle.Beyaz => new Theme
-            {
-                DockBg = B("#F2F4F4F6"), DockBorder = B("#14000000"), TileBg = B("#0D000000"), TileHover = B("#1A000000"),
-                TileBorder = B("#0F000000"), Fg = B("#FF1C1C1E"), FgDim = B("#991C1C1E"), Track = B("#1F000000"), Blur = false, Dark = false,
-            },
-            _ => Cam(),
-        };
+	public Brush SlideDockBg;
 
-        static Theme Cam()
-        {
-            bool dark = Native.SystemDark();
-            bool transparency = Native.SystemTransparencyEnabled();
-            var spec = DockMaterial.For(dark, transparency);
-            var dockBg = VGrad(spec.PlateFillStops, ensureHitTest: true);
-            var slideBg = spec.Acrylic ? VGrad(DockMaterial.SlidePlateFillStops(spec), ensureHitTest: true) : dockBg;
-            Color rimTop = FromArgb(spec.RimTopArgb), rimBottom = FromArgb(spec.RimBottomArgb);
-            return new Theme
-            {
-                Blur = spec.Acrylic,
-                Glass = true,
-                Dark = dark,
-                Transparency = transparency,
-                AccentColor = unchecked((int)spec.AcrylicTintAbgr),
-                DockBg = dockBg,
-                SlideDockBg = slideBg,
-                DockBorder = ArgbBrush(spec.HairlineArgb),
-                RimTop = rimTop,
-                RimBottom = rimBottom,
-                PlateRim = VGrad(spec.RimStops),
-                TileBg = ArgbBrush(spec.TileFillArgb),
-                TileBorder = null,
-                TileHover = ArgbBrush(spec.TileHoverArgb),
-                Fg = ArgbBrush(spec.FgArgb),
-                FgDim = ArgbBrush(spec.FgDimArgb),
-                Track = ArgbBrush(spec.TrackArgb),
-            };
-        }
+	public Brush DockBorder;
 
-        static Theme DarkTheme(string bg, string border, bool blur, string tile = "#2E000000", string hover = "#1AFFFFFF") => new()
-        {
-            DockBg = B(bg), DockBorder = B(border), TileBg = B(tile), TileHover = B(hover), TileBorder = B("#1FFFFFFF"),
-            Fg = B("#FFF5F5F7"), FgDim = B("#99F5F5F7"), Track = B("#33FFFFFF"), Blur = blur,
-        };
+	public Brush PlateRim;
 
-        static Color FromArgb(uint argb) => Color.FromArgb((byte)(argb >> 24), (byte)(argb >> 16), (byte)(argb >> 8), (byte)argb);
+	public Brush TileBg;
 
-        public static SolidColorBrush ArgbBrush(uint argb)
-        {
-            var b = new SolidColorBrush(FromArgb(argb));
-            b.Freeze();
-            return b;
-        }
+	public Brush TileHover;
 
-        static LinearGradientBrush VGrad((double Offset, uint Argb)[] stops, bool ensureHitTest = false)
-        {
-            bool anyAlpha = !ensureHitTest;
-            if (ensureHitTest)
-                foreach (var s in stops)
-                    if ((s.Argb >> 24) > 0) { anyAlpha = true; break; }
-            var col = new GradientStopCollection(stops.Length);
-            foreach (var (offset, argb) in stops)
-                col.Add(new GradientStop(FromArgb(anyAlpha ? argb : 0x01000000u), offset));
-            var br = new LinearGradientBrush(col, new Point(0, 0), new Point(0, 1));
-            br.Freeze();
-            return br;
-        }
+	public Brush TileBorder;
 
-        public static SolidColorBrush B(string hex)
-        {
-            var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
-            b.Freeze();
-            return b;
-        }
-    }
+	public Brush Fg;
+
+	public Brush FgDim;
+
+	public Brush Track;
+
+	public Color RimTop;
+
+	public Color RimBottom;
+
+	public bool Blur;
+
+	public bool Glass;
+
+	public bool Dark = true;
+
+	public bool Transparency = true;
+
+	public int AccentColor;
+
+	public static readonly Brush Accent = B("#0A84FF");
+
+	public static readonly Brush Red = B("#FF453A");
+
+	public static readonly Brush Green = B("#30D158");
+
+	public static readonly Brush Orange = B("#FF9F0A");
+
+	public static readonly Brush White = B("#FFFFFF");
+
+	public static readonly FontFamily Font = new FontFamily("Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI");
+
+	public static Theme For(DockStyle s)
+	{
+		return s switch
+		{
+			DockStyle.Siyah => DarkTheme("#F00C0C0E", "#22FFFFFF", blur: false), 
+			DockStyle.Gece => DarkTheme("#EE0B1222", "#262E4A7A", blur: false, "#33182544", "#4D22345E"), 
+			DockStyle.Beyaz => new Theme
+			{
+				DockBg = B("#F2F4F4F6"),
+				DockBorder = B("#14000000"),
+				TileBg = B("#0D000000"),
+				TileHover = B("#1A000000"),
+				TileBorder = B("#0F000000"),
+				Fg = B("#FF1C1C1E"),
+				FgDim = B("#991C1C1E"),
+				Track = B("#1F000000"),
+				Blur = false,
+				Dark = false
+			}, 
+			_ => Cam(), 
+		};
+	}
+
+	private static Theme Cam()
+	{
+		bool dark = Native.SystemDark();
+		bool flag = Native.SystemTransparencyEnabled();
+		DockMaterialSpec dockMaterialSpec = DockMaterial.For(dark, flag);
+		LinearGradientBrush linearGradientBrush = VGrad(dockMaterialSpec.PlateFillStops, ensureHitTest: true);
+		LinearGradientBrush slideDockBg = (dockMaterialSpec.Acrylic ? VGrad(DockMaterial.SlidePlateFillStops(dockMaterialSpec), ensureHitTest: true) : linearGradientBrush);
+		Color rimTop = FromArgb(dockMaterialSpec.RimTopArgb);
+		Color rimBottom = FromArgb(dockMaterialSpec.RimBottomArgb);
+		return new Theme
+		{
+			Blur = dockMaterialSpec.Acrylic,
+			Glass = true,
+			Dark = dark,
+			Transparency = flag,
+			AccentColor = (int)dockMaterialSpec.AcrylicTintAbgr,
+			DockBg = linearGradientBrush,
+			SlideDockBg = slideDockBg,
+			DockBorder = ArgbBrush(dockMaterialSpec.HairlineArgb),
+			RimTop = rimTop,
+			RimBottom = rimBottom,
+			PlateRim = VGrad(dockMaterialSpec.RimStops),
+			TileBg = ArgbBrush(dockMaterialSpec.TileFillArgb),
+			TileBorder = null,
+			TileHover = ArgbBrush(dockMaterialSpec.TileHoverArgb),
+			Fg = ArgbBrush(dockMaterialSpec.FgArgb),
+			FgDim = ArgbBrush(dockMaterialSpec.FgDimArgb),
+			Track = ArgbBrush(dockMaterialSpec.TrackArgb)
+		};
+	}
+
+	private static Theme DarkTheme(string bg, string border, bool blur, string tile = "#2E000000", string hover = "#1AFFFFFF")
+	{
+		return new Theme
+		{
+			DockBg = B(bg),
+			DockBorder = B(border),
+			TileBg = B(tile),
+			TileHover = B(hover),
+			TileBorder = B("#1FFFFFFF"),
+			Fg = B("#FFF5F5F7"),
+			FgDim = B("#99F5F5F7"),
+			Track = B("#33FFFFFF"),
+			Blur = blur
+		};
+	}
+
+	private static Color FromArgb(uint argb)
+	{
+		return Color.FromArgb((byte)(argb >> 24), (byte)(argb >> 16), (byte)(argb >> 8), (byte)argb);
+	}
+
+	public static SolidColorBrush ArgbBrush(uint argb)
+	{
+		SolidColorBrush solidColorBrush = new SolidColorBrush(FromArgb(argb));
+		solidColorBrush.Freeze();
+		return solidColorBrush;
+	}
+
+	private static LinearGradientBrush VGrad((double Offset, uint Argb)[] stops, bool ensureHitTest = false)
+	{
+		bool flag = !ensureHitTest;
+		(double, uint)[] array;
+		if (ensureHitTest)
+		{
+			array = stops;
+			for (int i = 0; i < array.Length; i++)
+			{
+				if (array[i].Item2 >> 24 != 0)
+				{
+					flag = true;
+					break;
+				}
+			}
+		}
+		GradientStopCollection gradientStopCollection = new GradientStopCollection(stops.Length);
+		array = stops;
+		for (int i = 0; i < array.Length; i++)
+		{
+			var (offset, num) = array[i];
+			gradientStopCollection.Add(new GradientStop(FromArgb(flag ? num : 16777216u), offset));
+		}
+		LinearGradientBrush linearGradientBrush = new LinearGradientBrush(gradientStopCollection, new Point(0.0, 0.0), new Point(0.0, 1.0));
+		linearGradientBrush.Freeze();
+		return linearGradientBrush;
+	}
+
+	public static SolidColorBrush B(string hex)
+	{
+		SolidColorBrush solidColorBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+		solidColorBrush.Freeze();
+		return solidColorBrush;
+	}
 }

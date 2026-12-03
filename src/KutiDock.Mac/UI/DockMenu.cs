@@ -1,130 +1,175 @@
-// Gravitone kaynak kodu (https://github.com/lupanostefano/Gravitone), Copyright (c) 2026 Stefano Lupano, MIT Lisansı.
-// Kuti Dock için uyarlandı (ad, veri klasörü, Türkçe arayüz, Kuti widget entegrasyonu). Lisans: LICENSE-Gravitone.txt
+using System;
+using System.Collections;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
 using KutiDock.Mac.Interop;
-using static KutiDock.Mac.Interop.NativeMethods;
 
 namespace KutiDock.Mac.UI;
 
-/// <summary>
-/// Context menu for a window that never activates. Such a menu gets no focus and WPF does not
-/// dismiss it on outside clicks, so it is given the foreground while open (like a tray menu),
-/// watched for clicks elsewhere, and the previous foreground window gets its focus back.
-/// </summary>
 internal sealed class DockMenu
 {
-    readonly ContextMenu _menu = new() { Placement = PlacementMode.MousePoint };
-    readonly DispatcherTimer _outsideClickWatch = new() { Interval = TimeSpan.FromMilliseconds(40) };
-    IntPtr _ownerHwnd, _previousForeground;
-    bool _actionTaken;
+	public sealed class Section(DockMenu owner, ItemCollection items)
+	{
+		public void Add(string header, Action action, bool isChecked = false, bool enabled = true, string? gesture = null)
+		{
+			MenuItem menuItem = new MenuItem
+			{
+				Header = header.Replace("_", "__"),
+				IsChecked = isChecked,
+				IsEnabled = enabled,
+				InputGestureText = (gesture ?? "")
+			};
+			menuItem.Click += delegate
+			{
+				owner._actionTaken = true;
+				action();
+			};
+			items.Add(menuItem);
+		}
 
-    public DockMenu()
-    {
-        _outsideClickWatch.Tick += (_, _) => CloseOnOutsideClick();
-        _menu.Closed += (_, _) =>
-        {
-            _outsideClickWatch.Stop();
-            // Hand the focus back unless a command moved it somewhere on purpose.
-            if (!_actionTaken && GetForegroundWindow() == _ownerHwnd && _previousForeground != IntPtr.Zero)
-                SetForegroundWindow(_previousForeground);
-            Closed?.Invoke();
-        };
-    }
+		public void AddSeparator()
+		{
+			if (items.Count > 0)
+			{
+				ItemCollection itemCollection = items;
+				if (!(itemCollection[itemCollection.Count - 1] is Separator))
+				{
+					items.Add(new Separator());
+				}
+			}
+		}
 
-    public event Action? Closed;
+		public void AddHeader(string text)
+		{
+			items.Add(new MenuItem
+			{
+				Header = text.Replace("_", "__"),
+				IsEnabled = false,
+				FontSize = 11.0
+			});
+		}
 
-    public void Add(string header, Action action, bool isChecked = false, bool enabled = true, string? gesture = null) =>
-        Root.Add(header, action, isChecked, enabled, gesture);
+		public Section AddSubmenu(string header)
+		{
+			MenuItem menuItem = new MenuItem
+			{
+				Header = header.Replace("_", "__")
+			};
+			items.Add(menuItem);
+			return new Section(owner, menuItem.Items);
+		}
+	}
 
-    public void AddSeparator() => Root.AddSeparator();
+	private readonly ContextMenu _menu = new ContextMenu
+	{
+		Placement = PlacementMode.MousePoint
+	};
 
-    /// <summary>A greyed-out caption above a group of items.</summary>
-    public void AddHeader(string text) => Root.AddHeader(text);
+	private readonly DispatcherTimer _outsideClickWatch = new DispatcherTimer
+	{
+		Interval = TimeSpan.FromMilliseconds(40.0)
+	};
 
-    /// <summary>An item that opens a submenu; fill the returned section.</summary>
-    public Section AddSubmenu(string header) => Root.AddSubmenu(header);
+	private nint _ownerHwnd;
 
-    Section Root => _root ??= new Section(this, _menu.Items);
-    Section? _root;
+	private nint _previousForeground;
 
-    /// <summary>Items of the menu or of one of its submenus.</summary>
-    public sealed class Section(DockMenu owner, ItemCollection items)
-    {
-        public void Add(string header, Action action, bool isChecked = false, bool enabled = true, string? gesture = null)
-        {
-            // "_" marks an access key in WPF menus; window titles must show it literally.
-            var item = new MenuItem
-            {
-                Header = header.Replace("_", "__"),
-                IsChecked = isChecked,
-                IsEnabled = enabled,
-                InputGestureText = gesture ?? "",
-            };
-            item.Click += (_, _) =>
-            {
-                owner._actionTaken = true;
-                action();
-            };
-            items.Add(item);
-        }
+	private bool _actionTaken;
 
-        public void AddSeparator()
-        {
-            if (items.Count > 0 && items[^1] is not Separator) items.Add(new Separator());
-        }
+	private Section? _root;
 
-        public void AddHeader(string text) =>
-            items.Add(new MenuItem { Header = text.Replace("_", "__"), IsEnabled = false, FontSize = 11 });
+	private Section Root => _root ?? (_root = new Section(this, _menu.Items));
 
-        public Section AddSubmenu(string header)
-        {
-            var item = new MenuItem { Header = header.Replace("_", "__") };
-            items.Add(item);
-            return new Section(owner, item.Items);
-        }
-    }
+	public event Action? Closed;
 
-    public void Show(Window owner, IntPtr ownerHwnd, IntPtr previousForeground)
-    {
-        if (_menu.Items.Count > 0 && _menu.Items[^1] is Separator) _menu.Items.RemoveAt(_menu.Items.Count - 1);
-        _ownerHwnd = ownerHwnd;
-        _previousForeground = previousForeground;
-        SetForegroundWindow(ownerHwnd); // allowed: the right click was the last input
-        _menu.PlacementTarget = owner;
-        _menu.IsOpen = true;
-        _outsideClickWatch.Start();
-    }
+	public DockMenu()
+	{
+		_outsideClickWatch.Tick += delegate
+		{
+			CloseOnOutsideClick();
+		};
+		_menu.Closed += delegate
+		{
+			_outsideClickWatch.Stop();
+			if (!_actionTaken && NativeMethods.GetForegroundWindow() == _ownerHwnd && _previousForeground != IntPtr.Zero)
+			{
+				NativeMethods.SetForegroundWindow(_previousForeground);
+			}
+			this.Closed?.Invoke();
+		};
+	}
 
-    void CloseOnOutsideClick()
-    {
-        if (!_menu.IsOpen) return;
-        bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0
-                    || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0
-                    || (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
-        if (!down || !GetCursorPos(out var p) || IsOverMenu(p)) return;
-        _menu.IsOpen = false;
-    }
+	public void Add(string header, Action action, bool isChecked = false, bool enabled = true, string? gesture = null)
+	{
+		Root.Add(header, action, isChecked, enabled, gesture);
+	}
 
-    bool IsOverMenu(POINT p) => IsOver(_menu, _menu.Items, p);
+	public void AddSeparator()
+	{
+		Root.AddSeparator();
+	}
 
-    /// <summary>The menu's own rectangle or that of an open submenu (a separate popup window).</summary>
-    static bool IsOver(FrameworkElement popupContent, ItemCollection items, POINT p)
-    {
-        if (popupContent.IsLoaded && PresentationSource.FromVisual(popupContent) is not null)
-        {
-            var topLeft = popupContent.PointToScreen(new Point(0, 0));
-            var bottomRight = popupContent.PointToScreen(new Point(popupContent.ActualWidth, popupContent.ActualHeight));
-            if (p.X >= topLeft.X && p.X <= bottomRight.X && p.Y >= topLeft.Y && p.Y <= bottomRight.Y) return true;
-        }
-        foreach (var entry in items)
-        {
-            if (entry is not MenuItem { HasItems: true, IsSubmenuOpen: true } item) continue;
-            var popup = item.Template?.FindName("PART_Popup", item) as Popup;
-            if (popup?.Child is FrameworkElement child && IsOver(child, item.Items, p)) return true;
-        }
-        return false;
-    }
+	public void AddHeader(string text)
+	{
+		Root.AddHeader(text);
+	}
+
+	public Section AddSubmenu(string header)
+	{
+		return Root.AddSubmenu(header);
+	}
+
+	public void Show(Window owner, nint ownerHwnd, nint previousForeground)
+	{
+		if (_menu.Items.Count > 0)
+		{
+			ItemCollection items = _menu.Items;
+			if (items[items.Count - 1] is Separator)
+			{
+				_menu.Items.RemoveAt(_menu.Items.Count - 1);
+			}
+		}
+		_ownerHwnd = ownerHwnd;
+		_previousForeground = previousForeground;
+		NativeMethods.SetForegroundWindow(ownerHwnd);
+		_menu.PlacementTarget = owner;
+		_menu.IsOpen = true;
+		_outsideClickWatch.Start();
+	}
+
+	private void CloseOnOutsideClick()
+	{
+		if (_menu.IsOpen && ((NativeMethods.GetAsyncKeyState(1) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(2) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(4) & 0x8000) != 0) && NativeMethods.GetCursorPos(out var point) && !IsOverMenu(point))
+		{
+			_menu.IsOpen = false;
+		}
+	}
+
+	private bool IsOverMenu(POINT p)
+	{
+		return IsOver(_menu, _menu.Items, p);
+	}
+
+	private static bool IsOver(FrameworkElement popupContent, ItemCollection items, POINT p)
+	{
+		if (popupContent.IsLoaded && PresentationSource.FromVisual(popupContent) != null)
+		{
+			Point point = popupContent.PointToScreen(new Point(0.0, 0.0));
+			Point point2 = popupContent.PointToScreen(new Point(popupContent.ActualWidth, popupContent.ActualHeight));
+			if ((double)p.X >= point.X && (double)p.X <= point2.X && (double)p.Y >= point.Y && (double)p.Y <= point2.Y)
+			{
+				return true;
+			}
+		}
+		foreach (object item in (IEnumerable)items)
+		{
+			if (item is MenuItem { HasItems: not false, IsSubmenuOpen: not false } menuItem && (menuItem.Template?.FindName("PART_Popup", menuItem) as Popup)?.Child is FrameworkElement popupContent2 && IsOver(popupContent2, menuItem.Items, p))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 }

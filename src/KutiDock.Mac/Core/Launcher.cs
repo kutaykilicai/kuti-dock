@@ -1,111 +1,151 @@
-// Gravitone kaynak kodu (https://github.com/lupanostefano/Gravitone), Copyright (c) 2026 Stefano Lupano, MIT Lisansı.
-// Kuti Dock için uyarlandı (ad, veri klasörü, Türkçe arayüz, Kuti widget entegrasyonu). Lisans: LICENSE-Gravitone.txt
+using System;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 
 namespace KutiDock.Mac.Core;
 
 internal static class Launcher
 {
-    /// <summary>Whether the item can be started elevated: a program, shortcut or script (not a Store app or a folder).</summary>
-    public static bool CanRunAsAdmin(DockItem item)
-    {
-        var target = Environment.ExpandEnvironmentVariables(item.Target);
-        return !item.IsStart && !item.IsFolder && !item.IsTrash && (File.Exists(target) || IsWindowsTerminal(item));
-    }
+	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+	private struct SHELLEXECUTEINFO
+	{
+		public int cbSize;
 
-    static bool IsWindowsTerminal(DockItem item) =>
-        item.Target.Contains("Microsoft.WindowsTerminal", StringComparison.OrdinalIgnoreCase);
+		public uint fMask;
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    struct SHELLEXECUTEINFO
-    {
-        public int cbSize;
-        public uint fMask;
-        public IntPtr hwnd;
-        public string? lpVerb, lpFile, lpParameters, lpDirectory;
-        public int nShow;
-        public IntPtr hInstApp, lpIDList;
-        public string? lpClass;
-        public IntPtr hkeyClass;
-        public uint dwHotKey;
-        public IntPtr hIcon, hProcess;
-    }
+		public nint hwnd;
 
-    const uint SEE_MASK_NOASYNC = 0x00000100;
-    const uint SEE_MASK_FLAG_NO_UI = 0x00000400;
-    const int SW_SHOWNORMAL = 1;
-    const int ERROR_CANCELLED = 1223;
+		public string? lpVerb;
 
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern bool ShellExecuteEx(ref SHELLEXECUTEINFO info);
+		public string? lpFile;
 
-    /// <summary>
-    /// Starts the item with the "Run as administrator" verb. <paramref name="owner"/> must be a window of
-    /// ours in front: UAC puts its prompt in front only when asked from the foreground window, otherwise
-    /// it waits as a flashing taskbar button — and the taskbar is hidden.
-    /// </summary>
-    public static void LaunchAsAdmin(DockItem item, IntPtr owner)
-    {
-        var target = ElevationTarget(item);
-        var dir = Path.GetDirectoryName(target);
-        var info = new SHELLEXECUTEINFO
-        {
-            cbSize = Marshal.SizeOf<SHELLEXECUTEINFO>(),
-            fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
-            hwnd = owner,
-            lpVerb = "runas",
-            lpFile = target,
-            lpParameters = string.IsNullOrEmpty(item.Config.Arguments) ? null : item.Config.Arguments,
-            lpDirectory = File.Exists(target) && !string.IsNullOrEmpty(dir) ? dir : null,
-            nShow = SW_SHOWNORMAL,
-        };
-        if (ShellExecuteEx(ref info)) return;
-        int error = Marshal.GetLastWin32Error();
-        if (error != ERROR_CANCELLED) // the user said no
-            Log.Info($"Launching {item.Name} as administrator ({target}) failed: error {error}");
-    }
+		public string? lpParameters;
 
-    /// <summary>
-    /// What to elevate. Store apps cannot be elevated through their shell path: Windows Terminal through
-    /// its program alias.
-    /// </summary>
-    static string ElevationTarget(DockItem item)
-    {
-        if (IsWindowsTerminal(item))
-        {
-            var alias = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\WindowsApps\wt.exe");
-            return File.Exists(alias) ? alias : "wt.exe";
-        }
-        return Environment.ExpandEnvironmentVariables(item.Target);
-    }
+		public string? lpDirectory;
 
-    public static void Launch(DockItem item) =>
-        LaunchTarget(item.Target, item.Config.Arguments, item.Name);
+		public int nShow;
 
-    /// <summary>Verilen hedef yolu, shell:AppsFolder AUMID'yi veya sanal kabuk öğesini başlatır.</summary>
-    public static void LaunchTarget(string target, string? arguments = null, string? name = null)
-    {
-        try
-        {
-            var expanded = Environment.ExpandEnvironmentVariables(target);
-            ProcessStartInfo psi;
-            if (expanded.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) || ShellItems.IsVirtual(expanded))
-            {
-                // Packaged apps and shell folders open reliably through Explorer.
-                psi = new ProcessStartInfo("explorer.exe", expanded) { UseShellExecute = true };
-            }
-            else
-            {
-                psi = new ProcessStartInfo(expanded) { UseShellExecute = true, Arguments = arguments ?? "" };
-                var dir = Path.GetDirectoryName(expanded);
-                if (File.Exists(expanded) && !string.IsNullOrEmpty(dir)) psi.WorkingDirectory = dir;
-            }
-            Process.Start(psi)?.Dispose();
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, $"Launching {name ?? target}");
-        }
-    }
+		public nint hInstApp;
+
+		public nint lpIDList;
+
+		public string? lpClass;
+
+		public nint hkeyClass;
+
+		public uint dwHotKey;
+
+		public nint hIcon;
+
+		public nint hProcess;
+	}
+
+	private const uint SEE_MASK_NOASYNC = 256u;
+
+	private const uint SEE_MASK_FLAG_NO_UI = 1024u;
+
+	private const int SW_SHOWNORMAL = 1;
+
+	private const int ERROR_CANCELLED = 1223;
+
+	public static bool CanRunAsAdmin(DockItem item)
+	{
+		string path = Environment.ExpandEnvironmentVariables(item.Target);
+		if (!item.IsStart && !item.IsFolder && !item.IsTrash)
+		{
+			if (!File.Exists(path))
+			{
+				return IsWindowsTerminal(item);
+			}
+			return true;
+		}
+		return false;
+	}
+
+	private static bool IsWindowsTerminal(DockItem item)
+	{
+		return item.Target.Contains("Microsoft.WindowsTerminal", StringComparison.OrdinalIgnoreCase);
+	}
+
+	[DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+	private static extern bool ShellExecuteEx(ref SHELLEXECUTEINFO info);
+
+	public static void LaunchAsAdmin(DockItem item, nint owner)
+	{
+		string text = ElevationTarget(item);
+		string directoryName = Path.GetDirectoryName(text);
+		SHELLEXECUTEINFO info = new SHELLEXECUTEINFO
+		{
+			cbSize = Marshal.SizeOf<SHELLEXECUTEINFO>(),
+			fMask = 1280u,
+			hwnd = owner,
+			lpVerb = "runas",
+			lpFile = text,
+			lpParameters = (string.IsNullOrEmpty(item.Config.Arguments) ? null : item.Config.Arguments),
+			lpDirectory = ((File.Exists(text) && !string.IsNullOrEmpty(directoryName)) ? directoryName : null),
+			nShow = 1
+		};
+		if (!ShellExecuteEx(ref info))
+		{
+			int lastWin32Error = Marshal.GetLastWin32Error();
+			if (lastWin32Error != 1223)
+			{
+				Log.Info($"Launching {item.Name} as administrator ({text}) failed: error {lastWin32Error}");
+			}
+		}
+	}
+
+	private static string ElevationTarget(DockItem item)
+	{
+		if (IsWindowsTerminal(item))
+		{
+			string text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft\\WindowsApps\\wt.exe");
+			if (!File.Exists(text))
+			{
+				return "wt.exe";
+			}
+			return text;
+		}
+		return Environment.ExpandEnvironmentVariables(item.Target);
+	}
+
+	public static void Launch(DockItem item)
+	{
+		LaunchTarget(item.Target, item.Config.Arguments, item.Name);
+	}
+
+	public static void LaunchTarget(string target, string? arguments = null, string? name = null)
+	{
+		try
+		{
+			string text = Environment.ExpandEnvironmentVariables(target);
+			ProcessStartInfo processStartInfo;
+			if (text.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) || ShellItems.IsVirtual(text))
+			{
+				processStartInfo = new ProcessStartInfo("explorer.exe", text)
+				{
+					UseShellExecute = true
+				};
+			}
+			else
+			{
+				processStartInfo = new ProcessStartInfo(text)
+				{
+					UseShellExecute = true,
+					Arguments = (arguments ?? "")
+				};
+				string directoryName = Path.GetDirectoryName(text);
+				if (File.Exists(text) && !string.IsNullOrEmpty(directoryName))
+				{
+					processStartInfo.WorkingDirectory = directoryName;
+				}
+			}
+			Process.Start(processStartInfo)?.Dispose();
+		}
+		catch (Exception ex)
+		{
+			Log.Error(ex, "Launching " + (name ?? target));
+		}
+	}
 }
