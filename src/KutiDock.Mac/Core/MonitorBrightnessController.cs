@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using KutiDock.Core;
 using KutiDock.Mac.Interop;
@@ -117,14 +118,26 @@ internal sealed class MonitorBrightnessController : IDisposable
 							uint pdwMaximumBrightness = 100u;
 							if (pHYSICAL_MONITOR.hPhysicalMonitor != IntPtr.Zero)
 							{
-								uint pdwMonitorCapabilities;
-								uint pdwSupportedColorTemperatures;
-								bool flag2 = MonitorInterop.GetMonitorCapabilities(pHYSICAL_MONITOR.hPhysicalMonitor, out pdwMonitorCapabilities, out pdwSupportedColorTemperatures) && (pdwMonitorCapabilities & 2) != 0;
-								if (MonitorInterop.GetMonitorBrightness(pHYSICAL_MONITOR.hPhysicalMonitor, out pdwMinimumBrightness, out pdwCurrentBrightness, out pdwMaximumBrightness) && (flag2 || pdwMaximumBrightness > pdwMinimumBrightness))
+								for (int attempt = 0; attempt < 4; attempt++)
 								{
-									flag = true;
+									if (_disposed)
+									{
+										break;
+									}
+									uint pdwMonitorCapabilities;
+									uint pdwSupportedColorTemperatures;
+									bool flag2 = MonitorInterop.GetMonitorCapabilities(pHYSICAL_MONITOR.hPhysicalMonitor, out pdwMonitorCapabilities, out pdwSupportedColorTemperatures) && (pdwMonitorCapabilities & 2) != 0;
+									if (MonitorInterop.GetMonitorBrightness(pHYSICAL_MONITOR.hPhysicalMonitor, out pdwMinimumBrightness, out pdwCurrentBrightness, out pdwMaximumBrightness) && (flag2 || pdwMaximumBrightness > pdwMinimumBrightness))
+									{
+										flag = true;
+										break;
+									}
+									if (attempt < 3)
+									{
+										Thread.Sleep(200);
+									}
 								}
-								else
+								if (!flag)
 								{
 									MonitorInterop.DestroyPhysicalMonitor(pHYSICAL_MONITOR.hPhysicalMonitor);
 									pHYSICAL_MONITOR.hPhysicalMonitor = IntPtr.Zero;
@@ -243,7 +256,17 @@ internal sealed class MonitorBrightnessController : IDisposable
 				if (source == MonitorBrightnessSource.DdcCi && physicalHandle != IntPtr.Zero)
 				{
 					uint dwNewBrightness = MonitorBrightnessPolicy.FromPercent(pendingPercent, minRaw, maxRaw);
-					MonitorInterop.SetMonitorBrightness(physicalHandle, dwNewBrightness);
+					for (int attempt = 0; attempt < 4; attempt++)
+					{
+						if (MonitorInterop.SetMonitorBrightness(physicalHandle, dwNewBrightness) || _disposed)
+						{
+							break;
+						}
+						if (attempt < 3)
+						{
+							Thread.Sleep(200);
+						}
+					}
 				}
 				else if (source == MonitorBrightnessSource.Wmi && !string.IsNullOrEmpty(wmiInstanceName))
 				{

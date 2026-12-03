@@ -1,5 +1,9 @@
 # Değişiklik günlüğü
 
+## 1.8.2
+
+- Denetim Merkezi monitör parlaklığı: geçici DDC/CI hatalarında Get/Set birkaç kez yeniden denenir; ilk başarısızlık artık kalıcı "Desteklenmiyor" olmaz.
+
 ## 1.7.9 — 2026-12-03
 
 - **Üst menü çubuğu Liquid Glass yeniden tasarımı (`MenuBarGlass` / `MenuBarWindow` / `MenuBars` / `AcrylicWindow`):**
