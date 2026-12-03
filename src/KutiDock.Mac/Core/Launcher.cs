@@ -80,28 +80,32 @@ internal static class Launcher
         return Environment.ExpandEnvironmentVariables(item.Target);
     }
 
-    public static void Launch(DockItem item)
+    public static void Launch(DockItem item) =>
+        LaunchTarget(item.Target, item.Config.Arguments, item.Name);
+
+    /// <summary>Verilen hedef yolu, shell:AppsFolder AUMID'yi veya sanal kabuk öğesini başlatır.</summary>
+    public static void LaunchTarget(string target, string? arguments = null, string? name = null)
     {
         try
         {
-            var target = Environment.ExpandEnvironmentVariables(item.Target);
+            var expanded = Environment.ExpandEnvironmentVariables(target);
             ProcessStartInfo psi;
-            if (target.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) || ShellItems.IsVirtual(target))
+            if (expanded.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) || ShellItems.IsVirtual(expanded))
             {
                 // Packaged apps and shell folders open reliably through Explorer.
-                psi = new ProcessStartInfo("explorer.exe", target) { UseShellExecute = true };
+                psi = new ProcessStartInfo("explorer.exe", expanded) { UseShellExecute = true };
             }
             else
             {
-                psi = new ProcessStartInfo(target) { UseShellExecute = true, Arguments = item.Config.Arguments ?? "" };
-                var dir = Path.GetDirectoryName(target);
-                if (File.Exists(target) && !string.IsNullOrEmpty(dir)) psi.WorkingDirectory = dir;
+                psi = new ProcessStartInfo(expanded) { UseShellExecute = true, Arguments = arguments ?? "" };
+                var dir = Path.GetDirectoryName(expanded);
+                if (File.Exists(expanded) && !string.IsNullOrEmpty(dir)) psi.WorkingDirectory = dir;
             }
             Process.Start(psi)?.Dispose();
         }
         catch (Exception ex)
         {
-            Log.Error(ex, $"Launching {item.Name}");
+            Log.Error(ex, $"Launching {name ?? target}");
         }
     }
 }

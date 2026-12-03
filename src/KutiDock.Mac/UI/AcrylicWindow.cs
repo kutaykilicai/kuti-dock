@@ -46,6 +46,9 @@ internal abstract class AcrylicWindow : Window
 
     RECT _bounds;
 
+    /// <summary>DWMWA_SYSTEMBACKDROP_TYPE desteklenmiyorsa (ör. Windows 10) SetWindowCompositionAttribute için ABGR tonu.</summary>
+    protected virtual uint AcrylicFallbackTintAbgr => Theme.IsDark ? 0xCE141822u : 0xD0F5F7FAu;
+
     /// <summary>Moves the glass, in physical screen pixels.</summary>
     public void SetBounds(RECT r)
     {
@@ -85,8 +88,6 @@ internal abstract class AcrylicWindow : Window
         DwmExtendFrameIntoClientArea(Handle, ref margins);
         int corner = _rounded ? DWMWCP_ROUND : DWMWCP_DONOTROUND;
         DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
-        int backdrop = DWMSBT_TRANSIENTWINDOW;
-        DwmSetWindowAttribute(Handle, DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, sizeof(int));
         ApplyTheme();
     }
 
@@ -97,13 +98,25 @@ internal abstract class AcrylicWindow : Window
         SendMessage(Handle, WM_NCACTIVATE, 1, IntPtr.Zero);
     }
 
-    /// <summary>Dark or light glass; <paramref name="border"/> is a COLORREF (0x00BBGGRR) or DWMWA_COLOR_NONE.</summary>
+    /// <summary>Dark or light glass with real Windows backdrop when transparency is enabled; opaque fallback when disabled.</summary>
     protected void ApplyGlassTheme(int border)
     {
         if (Handle == IntPtr.Zero) return;
         int dark = Theme.IsDark ? 1 : 0;
         DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
         DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref border, sizeof(int));
+
+        if (Theme.TransparencyEnabled)
+        {
+            int hr = GlassInterop.SetSystemBackdrop(Handle, GlassInterop.DWMSBT_TRANSIENTWINDOW);
+            if (hr != 0) GlassInterop.SetBlur(Handle, true, AcrylicFallbackTintAbgr);
+            else GlassInterop.SetBlur(Handle, false);
+        }
+        else
+        {
+            GlassInterop.SetSystemBackdrop(Handle, GlassInterop.DWMSBT_NONE);
+            GlassInterop.SetBlur(Handle, false);
+        }
     }
 
     public abstract void ApplyTheme();

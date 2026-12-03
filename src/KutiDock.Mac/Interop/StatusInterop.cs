@@ -112,6 +112,34 @@ internal static partial class NativeMethods
 
 internal static partial class NativeMethods
 {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SYSTEM_FILETIME
+    {
+        public uint Low;
+        public uint High;
+        public readonly ulong Value => ((ulong)High << 32) | Low;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MEMORYSTATUSEX
+    {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys;
+        public ulong ullAvailPhys;
+        public ulong ullTotalPageFile;
+        public ulong ullAvailPageFile;
+        public ulong ullTotalVirtual;
+        public ulong ullAvailVirtual;
+        public ulong ullAvailExtendedVirtual;
+    }
+
+    [DllImport("kernel32.dll")]
+    public static extern bool GetSystemTimes(out SYSTEM_FILETIME idleTime, out SYSTEM_FILETIME kernelTime, out SYSTEM_FILETIME userTime);
+
+    [DllImport("kernel32.dll")]
+    public static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX buffer);
+
     [DllImport("user32.dll")]
     public static extern IntPtr GetKeyboardLayout(uint threadId);
 

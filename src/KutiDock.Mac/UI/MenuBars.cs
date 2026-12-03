@@ -11,13 +11,13 @@ namespace KutiDock.Mac.UI;
 
 /// <summary>
 /// The menu bars: one on the primary monitor (with the tray icons) and, as on macOS, one on every
-/// other monitor. What they show is shared: the app in front, Wi-Fi / volume / battery, the clock.
+/// other monitor. What they show is shared: the app in front (with its window menu), Uygulamalar,
+/// Pencereler, CPU/RAM status, Wi-Fi / volume / battery, and the clock.
 /// </summary>
 internal sealed class MenuBars : IDisposable
 {
-    static string DesktopName => Loc.T("File Explorer"); // the desktop belongs to the file manager, as on macOS
+    static string DesktopName => Loc.T("File Explorer");
 
-    // Shell surfaces that come and go in front (Start, search, flyouts): the app name stays put.
     static readonly HashSet<string> TransientProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
         "StartMenuExperienceHost", "SearchHost", "SearchApp", "ShellExperienceHost", "ShellHost", "LockApp",
@@ -29,29 +29,21 @@ internal sealed class MenuBars : IDisposable
     readonly WinEventProc _winEventProc; // kept alive: native code calls it
     readonly Dictionary<string, string> _nameCache = [];
     readonly List<MenuBarWindow> _bars = [];
-    // 1.6.23: tek tepsi hizmeti, çubuklar yeniden kurulurken yaşar. Her kuruluşta yenisi açılınca ManagedShell iki kez
-    // TaskbarCreated yayınlıyordu (kapanışta ve açılışta); Shell_TrayWnd sahibi de dock ile Explorer arasında gidip
-    // geldiği için Lively bunu 30 sn'de iki Gezgin çökmesi sanıp duvar kağıtlarını durduruyordu (monitör uyanışı,
-    // birincil ekran kısa süre değişir).
+    // 1.6.23: tek tepsi hizmeti, çubuklar yeniden kurulurken yaşar (V1623Tests tarafından doğrulanır).
     TrayIconsPanel? _tray;
-    AppMenus? _menus; // 1.6.6: öndeki uygulamanın menüleri
     IntPtr _foregroundHook;
-    // 1.6.18: tam ekran izleme. Ön plan değişince ve ön plan penceresi boyut/konum değiştirince (yalnızca o sürecin
-    // EVENT_OBJECT_LOCATIONCHANGE'i) bakılır; ayrıca 10 sn boyunca 500 ms'de bir (oyun önce pencere açıp sonra tam ekrana geçer).
     readonly WinEventProc _locationProc;
     readonly DispatcherTimer _fullscreenTimer = new() { Interval = KutiDock.Core.MenuBarFullscreen.BurstInterval };
-    // 1.7.0: ön plandan bağımsız yoklama: oyun ana ekranda tam ekranken ikinci ekranda başka uygulamaya geçilince ya da
-    // Alt+Enter ile pencereli/tam ekran geçilince çubuk durumu her saniye Z sırasına göre yeniden verilir (takılı kalmaz).
     readonly DispatcherTimer _scanTimer = new() { Interval = TimeSpan.FromMilliseconds(KutiDock.Core.FullscreenDecision.PollIntervalMs(false)) };
     IntPtr _locationHook;
     uint _locationPid;
     DateTime _burstUntil;
     bool _fullscreenCheckPending;
     bool _allDisplays;
-    string _barsKey = "";
+    bool _paused;
     bool _disposed;
+    string _barsKey = "";
 
-    /// <param name="dockNameFor">The dock's name for the app owning a window, when the dock shows it.</param>
     public MenuBars(Func<IntPtr, string?> dockNameFor, bool allDisplays)
     {
         _dockNameFor = dockNameFor;
@@ -85,6 +77,9 @@ internal sealed class MenuBars : IDisposable
     }
 
     public string AppName { get; private set; }
+    public IntPtr ActiveWindow { get; private set; }
+    public bool ActiveIsDesktop { get; private set; } = true;
+    public SystemStatus Status => _status;
     public string ClockText { get; private set; } = "";
     public string ClockTip { get; private set; } = "";
 
@@ -111,31 +106,28 @@ internal sealed class MenuBars : IDisposable
         }
         _barsKey = key;
 
-        foreach (var bar in _bars) bar.Close(); // gives the reserved strip (and the tray) back
+        foreach (var bar in _bars) bar.Close();
         _bars.Clear();
         foreach (var display in wanted.OrderByDescending(d => d.IsPrimary))
         {
-            // The tray panel (and its service) moves to the new primary bar instead of being recreated.
             var tray = display.IsPrimary ? _tray ??= new TrayIconsPanel { Margin = new Thickness(0, 2, 4, 2) } : null;
             var bar = new MenuBarWindow(this, display.DeviceName, tray);
             _bars.Add(bar);
             bar.Show();
             bar.ShowStatus(_status);
-            if (_menus != null) bar.ShowMenus(_menus);
         }
         Log.Info($"Menu bar on {_bars.Count} displays");
-        ScheduleFullscreenCheck(burst: false); // yeni çubuklar oyun açıkken oluşmuş olabilir
+        ScheduleFullscreenCheck(burst: false);
     }
 
     public void ApplyTheme() => _bars.ForEach(b => b.ApplyTheme());
 
-    /// <summary>1.6.18: yeni ön plan penceresinin sürecini izler ve kısa yoklamayı başlatır.</summary>
     void WatchForeground(IntPtr foreground)
     {
         if (_disposed) return;
         uint pid = 0;
         if (foreground != IntPtr.Zero) GetWindowThreadProcessId(foreground, out pid);
-        if (pid == Environment.ProcessId) pid = 0; // kendi pencerelerimiz
+        if (pid == Environment.ProcessId) pid = 0;
         if (pid != _locationPid)
         {
             if (_locationHook != IntPtr.Zero) UnhookWinEvent(_locationHook);
@@ -148,7 +140,6 @@ internal sealed class MenuBars : IDisposable
         ScheduleFullscreenCheck(burst: true);
     }
 
-    /// <summary>Tam ekran kararını (aynı anda gelen olaylar tek seferde) yeniden verir; <paramref name="burst"/> ise 10 sn yoklar.</summary>
     public void ScheduleFullscreenCheck(bool burst)
     {
         if (_disposed) return;
@@ -170,12 +161,13 @@ internal sealed class MenuBars : IDisposable
     {
         if (_disposed) return;
         foreach (var bar in _bars) bar.UpdateFullscreen();
+        _status.SetBarsVisible(_bars.Any(b => !b.IsFullscreenHidden) && !_paused);
         UpdateLanguage();
     }
 
     string? _lastLanguage;
+    int _languageShownCount = -1;
 
-    /// <summary>Etkin pencerenin klavye düzeni değişince çubuktaki dil göstergesini günceller (en çok saniyede bir bakılır).</summary>
     void UpdateLanguage()
     {
         try
@@ -193,9 +185,6 @@ internal sealed class MenuBars : IDisposable
         catch (Exception ex) { Log.Error(ex, "Input language"); }
     }
 
-    int _languageShownCount = -1;
-
-    /// <summary>Back from sleep, lock or a user switch: everything may be stale.</summary>
     public void Refresh()
     {
         UpdateClock();
@@ -205,10 +194,11 @@ internal sealed class MenuBars : IDisposable
         foreach (var bar in _bars) bar.Reactivate();
     }
 
-    /// <summary>Screen off or session locked: nobody sees the status icons, stop polling them.</summary>
     public void SetPaused(bool paused)
     {
+        _paused = paused;
         _status.SetPaused(paused);
+        _status.SetBarsVisible(_bars.Any(b => !b.IsFullscreenHidden) && !paused);
         if (paused) _scanTimer.Stop(); else if (!_disposed) _scanTimer.Start();
     }
 
@@ -221,7 +211,6 @@ internal sealed class MenuBars : IDisposable
         ClockText = $"{day} {now.ToString("d MMM", culture)}   {now.ToString("t", culture)}";
         ClockTip = now.ToString("D", culture);
         foreach (var bar in _bars) bar.ShowClock(ClockText, ClockTip);
-        // Next tick right after the minute turns.
         _clockTimer.Stop();
         _clockTimer.Interval = TimeSpan.FromSeconds(60 - now.Second) - TimeSpan.FromMilliseconds(now.Millisecond - 20);
         _clockTimer.Start();
@@ -231,6 +220,8 @@ internal sealed class MenuBars : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        GlassFlyoutWindow.Close_();
+        ControlPanelWindow.Close_();
         _clockTimer.Stop();
         if (_foregroundHook != IntPtr.Zero) UnhookWinEvent(_foregroundHook);
         _foregroundHook = IntPtr.Zero;
@@ -252,7 +243,8 @@ internal sealed class MenuBars : IDisposable
         if (root == IntPtr.Zero) root = foreground;
         var className = GetClassName(root);
         string? name;
-        if (className is "Progman" or "WorkerW")
+        bool desktop = className is "Progman" or "WorkerW";
+        if (desktop)
         {
             name = DesktopName;
         }
@@ -270,7 +262,6 @@ internal sealed class MenuBars : IDisposable
             {
                 return;
             }
-            // Explorer's own surfaces (taskbar, Alt+Tab, Task View) are not an app; its folders are.
             if (TransientProcesses.Contains(process)) return;
             if (process.Equals("explorer", StringComparison.OrdinalIgnoreCase) && className != "CabinetWClass") return;
 
@@ -281,22 +272,13 @@ internal sealed class MenuBars : IDisposable
                 var key = identity.Key ?? process;
                 if (!_nameCache.TryGetValue(key, out name))
                 {
-                    if (_nameCache.Count > 200) _nameCache.Clear(); // bounded: apps come and go for weeks
+                    if (_nameCache.Count > 200) _nameCache.Clear();
                     _nameCache[key] = name = DockItem.ResolveName(identity, process);
                 }
             }
         }
-        bool desktop = className is "Progman" or "WorkerW";
-        var target = desktop ? IntPtr.Zero : root;
-        if (_menus == null || _menus.Target != target || _menus.AppName != name)
-        {
-            try
-            {
-                _menus = new AppMenus(target, name, className, desktop);
-                foreach (var bar in _bars) bar.ShowMenus(_menus);
-            }
-            catch (Exception ex) { Log.Error(ex, "App menus"); }
-        }
+        ActiveWindow = desktop ? IntPtr.Zero : root;
+        ActiveIsDesktop = desktop;
         if (name == AppName) return;
         AppName = name;
         foreach (var bar in _bars) bar.ShowAppName(name);

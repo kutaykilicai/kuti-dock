@@ -4,6 +4,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Windows.Threading;
+using KutiDock.Core;
 using KutiDock.Mac.Interop;
 using static KutiDock.Mac.Interop.NativeMethods;
 
@@ -12,8 +13,10 @@ namespace KutiDock.Mac.Core;
 internal enum NetworkKind { None, Ethernet, Wifi }
 
 /// <summary>
-/// What the menu bar's status icons show: output volume, network and battery. Volume and battery
-/// are cheap to poll; the network list is only rebuilt when Windows reports an address change.
+/// What the menu bar's status icons show: output volume, network, battery, and lightweight CPU/RAM %.
+/// Volume and battery are cheap to poll; the network list is only rebuilt when Windows reports an
+/// address change. CPU/RAM uses this existing timer (no extra timer) at >= 2 s intervals and stops
+/// completely when all menu bars are hidden or paused.
 /// </summary>
 internal sealed class SystemStatus : IDisposable
 {
@@ -22,6 +25,11 @@ internal sealed class SystemStatus : IDisposable
     IMMDeviceEnumerator? _audio;
     Guid? _wifiInterface;
     int _ticks;
+    bool _barsVisible = true;
+    bool _paused;
+    long _lastMetricsMs = long.MinValue;
+    bool _hasCpuBaseline;
+    ulong _idle0, _kernel0, _user0;
 
     public SystemStatus()
     {
@@ -56,6 +64,13 @@ internal sealed class SystemStatus : IDisposable
     public int? BatteryPercent { get; private set; }
     public bool Charging { get; private set; }
 
+    /// <summary>0..100 veya ilk 2 sn delta ölçümü beklenirken null.</summary>
+    public int? CpuPercent { get; private set; }
+    /// <summary>0..100 veya okunamadıysa null.</summary>
+    public int? RamPercent { get; private set; }
+    public ulong RamUsedBytes { get; private set; }
+    public ulong RamTotalBytes { get; private set; }
+
     public void Dispose()
     {
         _disposed = true;
@@ -75,8 +90,24 @@ internal sealed class SystemStatus : IDisposable
     public void SetPaused(bool paused)
     {
         if (_disposed) return;
-        if (paused) _timer.Stop();
-        else if (!_timer.IsEnabled) _timer.Start();
+        _paused = paused;
+        if (paused)
+        {
+            _hasCpuBaseline = false;
+            _timer.Stop();
+        }
+        else if (!_timer.IsEnabled)
+        {
+            _timer.Start();
+        }
+    }
+
+    /// <summary>Tam ekranda tüm çubuklar gizliyken CPU/RAM örneklemesini durdurur.</summary>
+    public void SetBarsVisible(bool visible)
+    {
+        if (_disposed || _barsVisible == visible) return;
+        _barsVisible = visible;
+        if (!visible) _hasCpuBaseline = false;
     }
 
     void OnNetworkChanged(object? sender, EventArgs e) => _dispatcher.BeginInvoke(() =>
@@ -97,12 +128,46 @@ internal sealed class SystemStatus : IDisposable
 
     void Poll()
     {
-        var before = (Volume, Muted, WifiSignal, HasBattery, BatteryPercent, Charging);
+        var before = (Volume, Muted, WifiSignal, HasBattery, BatteryPercent, Charging, CpuPercent, RamPercent);
         ReadVolume();
         ReadBattery();
         // Signal strength moves slowly; every few seconds is plenty.
         if (Network == NetworkKind.Wifi && _ticks++ % 5 == 0) WifiSignal = ReadWifiSignal();
-        if (before != (Volume, Muted, WifiSignal, HasBattery, BatteryPercent, Charging)) Changed?.Invoke();
+        SampleMetricsIfAllowed();
+        if (before != (Volume, Muted, WifiSignal, HasBattery, BatteryPercent, Charging, CpuPercent, RamPercent)) Changed?.Invoke();
+    }
+
+    void SampleMetricsIfAllowed()
+    {
+        long now = Environment.TickCount64;
+        if (!SystemMetricsPolicy.ShouldSample(_barsVisible, _paused, now, _lastMetricsMs))
+            return;
+
+        _lastMetricsMs = now;
+        try
+        {
+            if (GetSystemTimes(out var idle1, out var kernel1, out var user1))
+            {
+                ulong i1 = idle1.Value, k1 = kernel1.Value, u1 = user1.Value;
+                if (_hasCpuBaseline)
+                {
+                    double cpu = Format.CpuPercent(_idle0, _kernel0, _user0, i1, k1, u1);
+                    CpuPercent = Math.Clamp((int)Math.Round(cpu), 0, 100);
+                }
+                _idle0 = i1;
+                _kernel0 = k1;
+                _user0 = u1;
+                _hasCpuBaseline = true;
+            }
+            var mem = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
+            if (GlobalMemoryStatusEx(ref mem))
+            {
+                RamPercent = (int)Math.Clamp(mem.dwMemoryLoad, 0, 100);
+                RamTotalBytes = mem.ullTotalPhys;
+                RamUsedBytes = mem.ullTotalPhys >= mem.ullAvailPhys ? mem.ullTotalPhys - mem.ullAvailPhys : 0;
+            }
+        }
+        catch (Exception) { }
     }
 
     void ReadVolume()

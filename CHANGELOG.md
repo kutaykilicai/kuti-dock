@@ -1,5 +1,19 @@
 # Değişiklik günlüğü
 
+## 1.7.9 — 2026-12-03
+
+- **Üst menü çubuğu Liquid Glass yeniden tasarımı (`MenuBarGlass` / `MenuBarWindow` / `MenuBars` / `AcrylicWindow`):**
+  - Alt katmandaki yerel DWM akrilik cam penceresi (`MenuBarGlass`, Windows 11 `DWMSBT_TRANSIENTWINDOW` ve Windows 10 için `SetWindowCompositionAttribute` yedeği) üzerine WPF katmanıyla net 1 px parlak üst/alt kenar çizgisi (hairline), hafif üst iç parlama, okunurluk tonu ve altta ince `#0A84FF` yansıma eklendi. Windows saydamlığı kapalıyken (`EnableTransparency = 0`) akrilik kapatılıp opak yedek görünüme geçilir; koyu/açık tema Windows kişiselleştirmesini izler.
+  - En kötü duvar kağıtları üzerinde koyu temada birincil metin `≥ 10:1` (`10,36:1`), ikincil metin `≥ 7:1` (`9,09:1`), açık temada `≥ 7:1` (`11,60:1`) WCAG kontrast hedefleri sağlandı.
+- **Soldaki işlevsiz menüler hap (pill) kontrollerle değiştirildi (`MenuBarModel` / `GlassFlyoutWindow` / `MenuBarProviders`):**
+  - `Dosya / Düzen / Görüntü / Pencere / Yardım` kaldırıldı; yerine soldan sağa **Başlat logosu**, **öndeki uygulama adı** (`SemiBold`, tıklanınca o uygulamanın pencere menüsü: Küçült, Büyüt/Önceki boyut, Sola/Sağa yasla, Pencereyi kapat, Hakkında, Konum), **Uygulamalar** (sabitlenmiş/sık uygulamalar listesi, tıklayınca `Launcher` ile başlatır), **Pencereler** (açık pencereler listesi, tıklayınca `WindowActions` ile öne getirir) ve **CPU · RAM** sistem durumu hapları getirildi.
+  - Açılır listeler `12 px` sürekli köşeli (`ContinuousCorner` + `SmoothRectRgn`), gerçek akrilik cam, hairline kenar ve `160 ms` `0.97 → 1` fade+scale animasyonludur; hover hapları `120 ms` yumuşak geçiş kullanır ve `ClientAreaAnimation = false` iken animasyonlar kapatılır. Tüm kontrollerde `AutomationProperties.Name` ve görünür klavye odağı bulunur.
+- **Sağ düzen korundu, Denetim Merkezi (`ControlPanelWindow`) Liquid Glass temaya geçirildi:**
+  - Menü çubuğu sağ taraf düzeni (tepsi, Görev Görünümü, giriş dili, ağ/ses/pil, Denetim Merkezi, saat) aynen korunup Liquid Glass tipografi ve `#0A84FF` vurguyla uyumlandırıldı.
+  - Denetim Merkezi `16 px` sürekli köşe, gerçek akrilik cam, hairline kenar, `#0A84FF` simge madalyonlu hızlı kartlar, hap şeklinde ses kaydırıcısı ve `#0A84FF` hap sessize alma anahtarıyla yenilendi.
+- **Performans (`SystemStatus` / `SystemMetricsPolicy`):**
+  - Yeni zamanlayıcı eklenmeden mevcut `SystemStatus` zamanlayıcısı üzerinden en az `2000 ms` aralıkla `GetSystemTimes` + `GlobalMemoryStatusEx` örneklenir; çubukların tümü tam ekranda gizliyken veya oturum kilitli/duraklatılmışken CPU/RAM örneklemesi tamamen durur. Dock dosyalarına dokunulmadı.
+
 ## 1.7.8 — 2026-12-02
 
 - **Otomatik gizleme sırasında kalan gri akrilik iz düzeltildi (`DockMaterial` / `SlideMath` / `Theme` / `DockWindow` / `Ui`):**
