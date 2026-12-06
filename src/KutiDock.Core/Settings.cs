@@ -40,6 +40,10 @@ public sealed class Settings
 
 	public bool FollowMouse { get; set; } = true;
 
+	public string GlassPreset { get; set; } = "frosted";
+
+	public int GlassIntensity { get; set; } = 60;
+
 	public bool PrimaryOnly { get; set; }
 
 	public bool Magnification { get; set; } = true;
