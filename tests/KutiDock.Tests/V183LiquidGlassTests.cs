@@ -186,4 +186,30 @@ public class V183LiquidGlassTests
         int num = text.Split('\n').Count((string l) => l.Contains("register(c"));
         Assert.Equal(LiquidGlassOptics.Float4RegisterCount, num);
     }
+
+    [Fact]
+    public void ShouldEnableLayer_NullShader_LeavesLayerOff()
+    {
+        LiquidGlassPreset? preset = LiquidGlassPresets.ById("frosted");
+        Assert.NotNull(preset);
+        Assert.False(LiquidGlassOptics.ShouldEnableLayer(preset, shaderReady: false));
+        Assert.False(LiquidGlassOptics.ShouldEnableLayer(null, shaderReady: true));
+        Assert.False(LiquidGlassOptics.ShouldEnableLayer(null, shaderReady: false));
+        Assert.True(LiquidGlassOptics.ShouldEnableLayer(preset, shaderReady: true));
+    }
+
+    [Fact]
+    public void ApplySource_DisablesLayerWhenShaderIsNull()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null && !Directory.Exists(Path.Combine(dir.FullName, "src", "KutiDock.Mac"))) dir = dir.Parent;
+        Assert.NotNull(dir);
+        string layer = File.ReadAllText(Path.Combine(dir!.FullName, "src", "KutiDock.Mac", "Glass", "LiquidGlassLayer.cs"));
+        string shader = File.ReadAllText(Path.Combine(dir.FullName, "src", "KutiDock.Mac", "Glass", "LiquidGlassShader.cs"));
+        Assert.Contains("Compiler.Compile(source, \"main\", \"LiquidGlass.hlsl\", \"ps_3_0\"", shader);
+        int decide = layer.IndexOf("ShouldEnableLayer(preset, shaderReady)", StringComparison.Ordinal);
+        int disable = layer.IndexOf("SetEnabled(false)", StringComparison.Ordinal);
+        int enable = layer.IndexOf("SetEnabled(true)", StringComparison.Ordinal);
+        Assert.True(decide > 0 && disable > decide && enable > disable);
+    }
 }

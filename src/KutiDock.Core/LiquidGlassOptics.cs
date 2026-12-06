@@ -95,6 +95,15 @@ public static class LiquidGlassOptics
     }
 
     /// <summary>
+    /// Layer is on only when a preset is selected and the pixel shader loaded.
+    /// A missing shader must keep the existing acrylic material (no WDA, no effect).
+    /// </summary>
+    public static bool ShouldEnableLayer(LiquidGlassPreset? preset, bool shaderReady)
+    {
+        return preset != null && shaderReady;
+    }
+
+    /// <summary>
     /// Converts a hex colour string (#RRGGBB or #AARRGGBB) to ARGB components in [0,1].
     /// </summary>
     public static (float A, float R, float G, float B) ParseHex(string? hex)

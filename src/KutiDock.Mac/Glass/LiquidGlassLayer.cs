@@ -39,8 +39,8 @@ internal sealed class LiquidGlassLayer : Border, IDisposable
         {
             return;
         }
-        bool enabled = preset != null;
-        if (!enabled)
+        bool shaderReady = LiquidGlassShader.LoadPixelShader() != null;
+        if (!LiquidGlassOptics.ShouldEnableLayer(preset, shaderReady))
         {
             SetEnabled(false);
             return;

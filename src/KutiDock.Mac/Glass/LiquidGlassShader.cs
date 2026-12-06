@@ -121,7 +121,7 @@ internal static class LiquidGlassShader
             }
             using StreamReader streamReader = new StreamReader(stream);
             string source = streamReader.ReadToEnd();
-            ReadOnlyMemory<byte> code = Compiler.Compile(source, "main", "ps_3_0", "", ShaderFlags.None, EffectFlags.None);
+            ReadOnlyMemory<byte> code = Compiler.Compile(source, "main", "LiquidGlass.hlsl", "ps_3_0", ShaderFlags.None, EffectFlags.None);
             if (code.IsEmpty)
             {
                 Log.Info("LiquidGlass shader compile produced no bytecode.");
