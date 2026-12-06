@@ -19,6 +19,12 @@
     <Compile Include="..\..\src\KutiDock.Mac\Core\DockMetrics.cs" Link="Mac\DockMetrics.cs" />
     <Compile Include="..\..\src\KutiDock.Mac\Core\DockSlot.cs" Link="Mac\DockSlot.cs" />
     <Compile Include="..\..\src\KutiDock.Mac\Core\BounceKind.cs" Link="Mac\BounceKind.cs" />
+    <Compile Remove="..\..\src\KutiDock.Mac\Core\DockConfig.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\src\KutiDock.Mac\Glass\LiquidGlass.hlsl" Link="Glass\LiquidGlass.hlsl">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\KutiDock.Core\KutiDock.Core.csproj" />

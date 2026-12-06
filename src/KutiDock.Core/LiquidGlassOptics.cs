@@ -44,7 +44,7 @@ public static class LiquidGlassOptics
 
     /// <summary>
     /// Edge mask m in [0,1] from SDF distance d and band width b.
-    /// Inside = 0, edge = smoothstep into 1.
+    /// Deep inside the shape (sdf &lt;= -band) the mask is 0; in the band it rises to 1 at the outer boundary (sdf = 0).
     /// </summary>
     public static double EdgeMask(double sdf, double band)
     {
@@ -53,7 +53,6 @@ public static class LiquidGlassOptics
             return 0.0;
         }
         double edgeDist = Math.Clamp(-sdf / band, 0.0, 1.0);
-        // smoothstep over the band
         double t = Math.Clamp(edgeDist, 0.0, 1.0);
         return t * t * (3.0 - 2.0 * t);
     }
@@ -166,9 +165,9 @@ public static class LiquidGlassOptics
         float[] regs = new float[Float4RegisterCount * 4];
         void Set(int reg, int comp, float value) => regs[reg * 4 + comp] = value;
 
-        // c0: (ior, thickness, bevel, dispersion)
-        Set(0, 0, ior);
-        Set(0, 1, thickness);
+        // c0: normalized (ior, thickness, bevel, dispersion) within ps_3_0 safe range
+        Set(0, 0, ior / 4f);
+        Set(0, 1, thickness / 64f);
         Set(0, 2, bevel);
         Set(0, 3, dispersion);
 
@@ -202,21 +201,21 @@ public static class LiquidGlassOptics
         Set(5, 2, dark ? 24f / 255f : 247f / 255f);
         Set(5, 3, dark ? 34f / 255f : 250f / 255f);
 
-        // c6: plate size in DIP and corner radius
-        Set(6, 0, (float)size);
-        Set(6, 1, (float)cornerRadius);
+        // c6: plate size in DIP and corner radius (normalized)
+        Set(6, 0, (float)size / 256f);
+        Set(6, 1, (float)cornerRadius / 32f);
         Set(6, 2, 0f);
         Set(6, 3, 0f);
 
-        // c7: band width and clamps
-        Set(7, 0, band);
-        Set(7, 1, bandMin);
+        // c7: band width and clamps (normalized)
+        Set(7, 0, band / 16f);
+        Set(7, 1, bandMin / 16f);
         Set(7, 2, menuBar ? 1f : 0f);
         Set(7, 3, 0f);
 
-        // c8: (1/size.xy, size.xy) for shader
-        Set(8, 0, 1f / Math.Max((float)size, 1f));
-        Set(8, 1, (float)size);
+        // c8: (1/size, size) for shader (normalized)
+        Set(8, 0, 256f / Math.Max((float)size, 1f));
+        Set(8, 1, (float)size / 256f);
         Set(8, 2, 0f);
         Set(8, 3, 0f);
 
