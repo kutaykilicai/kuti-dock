@@ -26,6 +26,10 @@ internal sealed class MenuBars : IDisposable
 
 	private readonly Dictionary<string, string> _nameCache = new Dictionary<string, string>();
 
+	public string GlassPreset { get; set; } = "frosted";
+
+	public int GlassIntensity { get; set; } = 60;
+
 	private readonly List<MenuBarWindow> _bars = new List<MenuBarWindow>();
 
 	private TrayIconsPanel? _tray;

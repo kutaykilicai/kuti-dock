@@ -49,10 +49,15 @@ internal sealed class DockSettings
     /// </summary>
     public bool FollowPointer { get; set; } = true;
 
+    public string GlassPreset { get; set; } = "frosted";
+
+    public int GlassIntensity { get; set; } = 60;
+
     public void Clamp()
     {
         IconSize = Math.Clamp(IconSize, 16, 128);
         MagnifiedSize = Math.Clamp(MagnifiedSize, IconSize, 256);
+        GlassIntensity = Math.Clamp(GlassIntensity, 0, 100);
     }
 }
 

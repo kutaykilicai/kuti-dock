@@ -416,7 +416,9 @@ internal sealed class MenuBarWindow : Window
 		_glass.ApplyTheme();
 		MenuBarGlassSpec menuBarGlassSpec = MenuBarGlassTheme.CurrentSpec();
 		_glassSurface.Background = (menuBarGlassSpec.Acrylic ? ((Brush)MenuBarGlassTheme.VerticalGradient(menuBarGlassSpec.BarFillStops, ensureHitTest: true)) : ((Brush)MenuBarGlassTheme.FrozenBrush(menuBarGlassSpec.OpaqueFillArgb)));
-		_glassLayer.Apply(LiquidGlassPresets.ById(KutiDock.Core.Settings.Load(_settingsPath).GlassPreset), KutiDock.Core.Settings.Load(_settingsPath).GlassIntensity, menuBarGlassSpec.Dark);
+		MenuBars owner = _owner;
+		LiquidGlassPreset? glassPreset = (owner.GlassPreset.Equals("off", StringComparison.OrdinalIgnoreCase) ? null : LiquidGlassPresets.ById(owner.GlassPreset));
+		_glassLayer.Apply(glassPreset, owner.GlassIntensity, menuBarGlassSpec.Dark);
 		_topHairline.Background = MenuBarGlassTheme.FrozenBrush(menuBarGlassSpec.TopHairlineArgb);
 		_bottomHairline.Background = MenuBarGlassTheme.FrozenBrush(menuBarGlassSpec.BottomHairlineArgb);
 		_segmentedTrack.Background = MenuBarGlassTheme.FrozenBrush(menuBarGlassSpec.PillFillArgb);
