@@ -1,5 +1,9 @@
 # Değişiklik günlüğü
 
+## 1.8.3
+
+- **Liquid Glass (HM-dev3) GPU cam:** Dock plakası ve üst menü çubuğu için GPU bazlı sıvı cam efekti. 8 hazır ayar (Obsidian, iOS Bubble, Crystal, Hydro, Burgundy, Frosted, Daylight, Feather Eco) ve 0–100 yoğunluk kaydırgacı eklendi; merkez alan okunurluk için her zaman sakin buzlu bir yüzey korur.
+
 ## 1.8.2
 
 - Denetim Merkezi monitör parlaklığı: geçici DDC/CI hatalarında Get/Set birkaç kez yeniden denenir; ilk başarısızlık artık kalıcı "Desteklenmiyor" olmaz.

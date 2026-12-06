@@ -1,5 +1,38 @@
 # Üçüncü taraf bildirimleri
 
+## HM-dev3 / liquid-glass — GPU sıvı cam efekti
+
+- Kaynak: https://github.com/HM-dev3/liquid-glass
+- Lisans: MIT, Copyright (c) 2026 Hasib (HM-dev3)
+- Kuti Dock 1.8.3'te, tek dosyalık WebGL2 referans uygulamasının optik modeli
+  (HM-dev3/liquid-glass v3.0) C# ve HLSL ps_3_0'e uyarlanarak Mac dock plakası
+  ve üst menü çubuğunda kullanılır: 8 hazır ayar, Schlick Fresnel, Snell kırınımı,
+  kromatik dağılım, kenar bandı, buzlu merkez ve okunurluk tabanı.
+
+```
+MIT License
+
+Copyright (c) 2026 Hasib (HM-dev3)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Gravitone — Mac dock motoru
 
 - Kaynak: https://github.com/lupanostefano/Gravitone (commit 93e9d18)
