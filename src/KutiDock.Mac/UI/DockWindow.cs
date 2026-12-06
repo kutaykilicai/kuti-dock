@@ -2045,6 +2045,7 @@ internal sealed class DockWindow : Window
 		DockSettings settings = _config.Settings;
 		settings.Clamp();
 		_config.Save();
+		ApplyGlass();
 		Loc.Init(settings.Language);
 		_m = BuildMetrics();
 		TaskbarReplacer replacer = _replacer;
@@ -2083,6 +2084,19 @@ internal sealed class DockWindow : Window
 		Place();
 		UpdateFrame();
 		EnsureAnimating();
+	}
+
+	private void ApplyGlass()
+	{
+		DockSettings settings = _config.Settings;
+		LiquidGlassPreset? preset = (settings.GlassPreset.Equals("off", StringComparison.OrdinalIgnoreCase) ? null : LiquidGlassPresets.ById(settings.GlassPreset));
+		_backdrop.ApplyGlass(preset, settings.GlassIntensity);
+		if (_menuBars != null)
+		{
+			_menuBars.GlassPreset = settings.GlassPreset;
+			_menuBars.GlassIntensity = settings.GlassIntensity;
+			_menuBars.ApplyTheme();
+		}
 	}
 
 	private void LaunchOpenAtStartItems()
