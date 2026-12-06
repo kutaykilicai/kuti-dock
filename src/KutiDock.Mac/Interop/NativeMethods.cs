@@ -387,6 +387,23 @@ internal static class NativeMethods
 	[DllImport("gdi32.dll")]
 	public static extern bool BitBlt(nint dst, int x, int y, int w, int h, nint src, int sx, int sy, uint rop);
 
+	[DllImport("gdi32.dll")]
+	public static extern bool StretchBlt(nint dst, int x, int y, int w, int h, nint src, int sx, int sy, int sw, int sh, uint rop);
+
+	[DllImport("gdi32.dll")]
+	public static extern bool SetStretchBltMode(nint hdc, int mode);
+
+	[DllImport("user32.dll")]
+	public static extern bool SetWindowDisplayAffinity(nint hwnd, uint affinity);
+
+	public const uint WDA_NONE = 0u;
+
+	public const uint WDA_EXCLUDEFROMCAPTURE = 17u;
+
+	public const int HALFTONE = 4;
+
+	public const int COLORONCOLOR = 3;
+
 	[DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
 	public static extern nint GetWindowLongPtr(nint hWnd, int nIndex);
 
