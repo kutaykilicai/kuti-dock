@@ -16,6 +16,9 @@
     <Compile Include="..\..\src\KutiDock.Mac\Core\Bouncer.cs" Link="Mac\Bouncer.cs" />
     <Compile Include="..\..\src\KutiDock.Mac\Core\Loc.cs" Link="Mac\Loc.cs" />
     <Compile Include="..\..\src\KutiDock.Mac\Core\StripFit.cs" Link="Mac\StripFit.cs" />
+    <Compile Include="..\..\src\KutiDock.Mac\Core\DockMetrics.cs" Link="Mac\DockMetrics.cs" />
+    <Compile Include="..\..\src\KutiDock.Mac\Core\DockSlot.cs" Link="Mac\DockSlot.cs" />
+    <Compile Include="..\..\src\KutiDock.Mac\Core\BounceKind.cs" Link="Mac\BounceKind.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\KutiDock.Core\KutiDock.Core.csproj" />
