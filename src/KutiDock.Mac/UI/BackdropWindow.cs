@@ -1,6 +1,7 @@
 using System;
 using System.Windows.Controls;
 using System.Windows.Media;
+using KutiDock.Core;
 using KutiDock.Mac.Core;
 using KutiDock.Mac.Interop;
 
@@ -10,13 +11,24 @@ internal sealed class BackdropWindow : AcrylicWindow
 {
 	private readonly Border _tint = new Border();
 
+	private readonly Glass.LiquidGlassLayer _glass;
+
 	private bool _visible = true;
 
 	public BackdropWindow()
 		: base(rounded: true)
 	{
 		base.Title = "Kuti Dock Backdrop";
-		base.Content = _tint;
+		_glass = new Glass.LiquidGlassLayer(this, isMenuBar: false);
+		Grid grid = new Grid();
+		grid.Children.Add(_glass);
+		grid.Children.Add(_tint);
+		base.Content = grid;
+	}
+
+	public void ApplyGlass(LiquidGlassPreset? preset, int intensity)
+	{
+		_glass.Apply(preset, intensity, Theme.IsDark);
 	}
 
 	public override void ApplyTheme()

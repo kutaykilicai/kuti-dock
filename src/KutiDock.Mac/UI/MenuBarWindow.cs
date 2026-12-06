@@ -37,6 +37,10 @@ internal sealed class MenuBarWindow : Window
 		IsHitTestVisible = false
 	};
 
+	private readonly Glass.LiquidGlassLayer _glassLayer;
+
+	private readonly string _settingsPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "KutiDock", "ayarlar.json");
+
 	private readonly Border _topHairline = new Border
 	{
 		VerticalAlignment = VerticalAlignment.Top,
@@ -151,6 +155,7 @@ internal sealed class MenuBarWindow : Window
 		base.Height = 26.0;
 		_glass.Show();
 		new WindowInteropHelper(this).Owner = _glass.Handle;
+		_glassLayer = new Glass.LiquidGlassLayer(this, isMenuBar: true);
 		_logoPill = AddPill(WindowsLogo(), 9.0, showIdleSurface: true, 10.0, new Thickness(0.0, 2.0, 4.0, 2.0));
 		_logoPill.ToolTip = "Başlat (sağ tık: hızlı menü)";
 		_logoPill.MouseLeftButtonDown += delegate
@@ -334,6 +339,7 @@ internal sealed class MenuBarWindow : Window
 		Grid.SetColumnSpan(_glassSurface, 2);
 		Grid.SetColumnSpan(_topHairline, 2);
 		Grid.SetColumnSpan(_bottomHairline, 2);
+		_root.Children.Add(_glassLayer);
 		_root.Children.Add(_glassSurface);
 		_root.Children.Add(_topHairline);
 		_root.Children.Add(_bottomHairline);
@@ -410,6 +416,7 @@ internal sealed class MenuBarWindow : Window
 		_glass.ApplyTheme();
 		MenuBarGlassSpec menuBarGlassSpec = MenuBarGlassTheme.CurrentSpec();
 		_glassSurface.Background = (menuBarGlassSpec.Acrylic ? ((Brush)MenuBarGlassTheme.VerticalGradient(menuBarGlassSpec.BarFillStops, ensureHitTest: true)) : ((Brush)MenuBarGlassTheme.FrozenBrush(menuBarGlassSpec.OpaqueFillArgb)));
+		_glassLayer.Apply(LiquidGlassPresets.ById(KutiDock.Core.Settings.Load(_settingsPath).GlassPreset), KutiDock.Core.Settings.Load(_settingsPath).GlassIntensity, menuBarGlassSpec.Dark);
 		_topHairline.Background = MenuBarGlassTheme.FrozenBrush(menuBarGlassSpec.TopHairlineArgb);
 		_bottomHairline.Background = MenuBarGlassTheme.FrozenBrush(menuBarGlassSpec.BottomHairlineArgb);
 		_segmentedTrack.Background = MenuBarGlassTheme.FrozenBrush(menuBarGlassSpec.PillFillArgb);
