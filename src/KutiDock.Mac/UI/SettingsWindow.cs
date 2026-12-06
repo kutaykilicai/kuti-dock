@@ -91,6 +91,12 @@ internal sealed class SettingsWindow : Window
 			_settings.NumberShortcuts = v;
 		}));
 		stackPanel.Children.Add(LanguageRow());
+		stackPanel.Children.Add(Heading(Loc.T("Glass")));
+		stackPanel.Children.Add(GlassPresetRow());
+		stackPanel.Children.Add(SliderRow(Loc.T("Glass intensity"), 0.0, 100.0, _settings.GlassIntensity, delegate(double v)
+		{
+			_settings.GlassIntensity = (int)v;
+		}));
 		stackPanel.Children.Add(new TextBlock
 		{
 			Text = Loc.T("Show or hide the Windows taskbar: {0}", _settings.TaskbarHotkey.Replace("+", " + ")),
@@ -280,6 +286,70 @@ internal sealed class SettingsWindow : Window
 			if (!_loading && combo.SelectedIndex >= 0)
 			{
 				_settings.Display = choices[combo.SelectedIndex].Device;
+				_apply();
+			}
+		};
+		stackPanel.Children.Add(combo);
+		return stackPanel;
+	}
+
+	private UIElement GlassPresetRow()
+	{
+		StackPanel stackPanel = new StackPanel
+		{
+			Orientation = Orientation.Horizontal,
+			Margin = new Thickness(0.0, 5.0, 0.0, 5.0)
+		};
+		stackPanel.Children.Add(new TextBlock
+		{
+			Text = Loc.T("Glass style"),
+			Foreground = _text,
+			Width = 190.0,
+			VerticalAlignment = VerticalAlignment.Center
+		});
+		ComboBox combo = new ComboBox
+		{
+			Width = 210.0,
+			VerticalAlignment = VerticalAlignment.Center
+		};
+		string[] array = new string[9]
+		{
+			Loc.T("Off (acrylic)"),
+			"Obsidian",
+			"iOS Bubble",
+			"Crystal",
+			"Hydro",
+			"Burgundy",
+			"Frosted",
+			"Daylight",
+			"Feather Eco"
+		};
+		foreach (string newItem in array)
+		{
+			combo.Items.Add(newItem);
+		}
+		string current = _settings.GlassPreset;
+		combo.SelectedIndex = Math.Max(0, Array.FindIndex(array, (string s) => string.Equals(s, current, StringComparison.OrdinalIgnoreCase)));
+		if (combo.SelectedIndex < 0)
+		{
+			combo.SelectedIndex = 6;
+		}
+		combo.SelectionChanged += delegate
+		{
+			if (!_loading && combo.SelectedIndex >= 0)
+			{
+				_settings.GlassPreset = combo.SelectedIndex switch
+				{
+					0 => "off",
+					1 => "obsidian",
+					2 => "ios26",
+					3 => "crown",
+					4 => "hydro",
+					5 => "burgundy",
+					6 => "frosted",
+					7 => "daylight",
+					_ => "eco"
+				};
 				_apply();
 			}
 		};
