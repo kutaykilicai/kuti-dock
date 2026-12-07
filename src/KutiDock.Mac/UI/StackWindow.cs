@@ -374,8 +374,21 @@ private FrameworkElement BuildFan(List<string> entries, Brush text, Brush hover,
 				maxY = Math.Max(maxY, pad + fanH / 2.0 - dy + tileH / 2.0);
 			}
 		}
-		canvas.Width = maxX + pad;
-		canvas.Height = maxY + pad;
+		double minL = double.MaxValue, minT = double.MaxValue, maxR = 0.0, maxB = 0.0;
+		foreach (UIElement c in canvas.Children)
+		{
+			double l = Canvas.GetLeft(c), tp = Canvas.GetTop(c);
+			minL = Math.Min(minL, l); minT = Math.Min(minT, tp);
+			maxR = Math.Max(maxR, l + tileW); maxB = Math.Max(maxB, tp + tileH);
+		}
+		double sx = pad - minL, sy = pad - minT;
+		foreach (UIElement c in canvas.Children)
+		{
+			Canvas.SetLeft(c, Canvas.GetLeft(c) + sx);
+			Canvas.SetTop(c, Canvas.GetTop(c) + sy);
+		}
+		canvas.Width = maxR + sx + pad;
+		canvas.Height = maxB + sy + pad;
 		return canvas;
 	}
 
