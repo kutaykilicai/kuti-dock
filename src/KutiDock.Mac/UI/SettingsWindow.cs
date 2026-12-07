@@ -58,6 +58,7 @@ internal sealed class SettingsWindow : Window
 		{
 			_settings.Genie = v;
 		}));
+		stackPanel.Children.Add(FolderStackViewRow());
 		stackPanel.Children.Add(Heading(Loc.T("Position")));
 		stackPanel.Children.Add(EdgeRow());
 		stackPanel.Children.Add(Check(Loc.T("Hide automatically"), _settings.AutoHide, delegate(bool v)
@@ -239,6 +240,57 @@ internal sealed class SettingsWindow : Window
 			if (!_loading && combo.SelectedIndex >= 0)
 			{
 				_settings.Language = Loc.Languages[combo.SelectedIndex];
+				_apply();
+			}
+		};
+		stackPanel.Children.Add(combo);
+		return stackPanel;
+	}
+
+	private UIElement FolderStackViewRow()
+	{
+		StackPanel stackPanel = new StackPanel
+		{
+			Orientation = Orientation.Horizontal,
+			Margin = new Thickness(0.0, 5.0, 0.0, 5.0)
+		};
+		stackPanel.Children.Add(new TextBlock
+		{
+			Text = Loc.T("Folder stack"),
+			Foreground = _text,
+			Width = 190.0,
+			VerticalAlignment = VerticalAlignment.Center
+		});
+		string[] array = new string[3]
+		{
+			Loc.T("Grid"),
+			Loc.T("Fan"),
+			Loc.T("List")
+		};
+		ComboBox combo = new ComboBox
+		{
+			Width = 210.0,
+			VerticalAlignment = VerticalAlignment.Center
+		};
+		foreach (string newItem in array)
+		{
+			combo.Items.Add(newItem);
+		}
+		string[] values = new string[3] { "grid", "fan", "list" };
+		combo.SelectedIndex = Math.Max(0, Array.FindIndex(values, delegate(string s)
+		{
+			return string.Equals(s, _settings.FolderStackView, StringComparison.OrdinalIgnoreCase);
+		}));
+		combo.SelectionChanged += delegate
+		{
+			if (!_loading && combo.SelectedIndex >= 0)
+			{
+				_settings.FolderStackView = combo.SelectedIndex switch
+				{
+					0 => "grid",
+					1 => "fan",
+					_ => "list"
+				};
 				_apply();
 			}
 		};

@@ -32,6 +32,10 @@ internal sealed class StackWindow : Window
 
 	private readonly FrameworkElement _root;
 
+	private readonly DockEdge _edge;
+
+	private readonly string _view;
+
 	private nint _hwnd;
 
 	private bool _closed;
@@ -40,10 +44,12 @@ internal sealed class StackWindow : Window
 
 	public DockItem Item => _item;
 
-	public StackWindow(DockItem item, RECT anchor, double scale, DockEdge edge, Action<bool> closed)
+	public StackWindow(DockItem item, RECT anchor, double scale, DockEdge edge, string folderStackView, Action<bool> closed)
 	{
 		StackWindow stackWindow = this;
 		_item = item;
+		_edge = edge;
+		_view = NormalizeView(folderStackView);
 		base.Closed += delegate
 		{
 			closed(stackWindow._byOutsideClick);
@@ -170,16 +176,18 @@ internal sealed class StackWindow : Window
 		}
 		else
 		{
-			UniformGrid uniformGrid = new UniformGrid
+			switch (_view)
 			{
-				Columns = Math.Min(4, list.Count),
-				Margin = new Thickness(8.0, 8.0, 8.0, 2.0)
-			};
-			foreach (string item2 in list)
-			{
-				uniformGrid.Children.Add(Tile(item2, text, hover, fontFamily));
+			case "list":
+				stackPanel.Children.Add(BuildList(list, text, hover, fontFamily));
+				break;
+			case "fan":
+				stackPanel.Children.Add(BuildFan(list, text, hover, fontFamily));
+				break;
+			default:
+				stackPanel.Children.Add(BuildGrid(list, text, hover, fontFamily));
+				break;
 			}
-			stackPanel.Children.Add(uniformGrid);
 		}
 		TextBlock open = new TextBlock
 		{
@@ -219,6 +227,169 @@ internal sealed class StackWindow : Window
 			},
 			Child = stackPanel
 		};
+	}
+
+	private UniformGrid BuildGrid(List<string> entries, Brush text, Brush hover, FontFamily font)
+	{
+		UniformGrid uniformGrid = new UniformGrid
+		{
+			Columns = Math.Min(4, entries.Count),
+			Margin = new Thickness(8.0, 8.0, 8.0, 2.0)
+		};
+		foreach (string entry in entries)
+		{
+			uniformGrid.Children.Add(Tile(entry, text, hover, font));
+		}
+		return uniformGrid;
+	}
+
+	private FrameworkElement BuildList(List<string> entries, Brush text, Brush hover, FontFamily font)
+	{
+		StackPanel stackPanel = new StackPanel
+		{
+			Margin = new Thickness(8.0, 8.0, 8.0, 2.0)
+		};
+		foreach (string entry in entries)
+		{
+			Image image = new Image
+			{
+				Source = ShellItems.Icon(entry),
+				Width = 20.0,
+				Height = 20.0,
+				Margin = new Thickness(0.0, 0.0, 8.0, 0.0),
+				VerticalAlignment = VerticalAlignment.Center
+			};
+			RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+			TextBlock textBlock = new TextBlock
+			{
+				Text = Path.GetFileName(entry),
+				Foreground = text,
+				FontFamily = font,
+				FontSize = 12.5,
+				VerticalAlignment = VerticalAlignment.Center,
+				TextTrimming = TextTrimming.CharacterEllipsis
+			};
+			StackPanel stackPanel2 = new StackPanel
+			{
+				Orientation = Orientation.Horizontal
+			};
+			stackPanel2.Children.Add(image);
+			stackPanel2.Children.Add(textBlock);
+			Border row = new Border
+			{
+				CornerRadius = new CornerRadius(6.0),
+				Padding = new Thickness(8.0, 4.0, 12.0, 4.0),
+				Background = Brushes.Transparent,
+				Child = stackPanel2,
+				Cursor = Cursors.Hand,
+				ToolTip = entry
+			};
+			row.MouseEnter += delegate
+			{
+				row.Background = hover;
+			};
+			row.MouseLeave += delegate
+			{
+				row.Background = Brushes.Transparent;
+			};
+			row.MouseLeftButtonUp += delegate
+			{
+				Open(entry);
+				Close();
+			};
+			stackPanel.Children.Add(row);
+		}
+		return stackPanel;
+	}
+
+
+private FrameworkElement BuildFan(List<string> entries, Brush text, Brush hover, FontFamily font)
+	{
+		Canvas canvas = new Canvas();
+		int n = entries.Count;
+		double tileW = 84.0;
+		double tileH = 88.0;
+		double pad = 12.0;
+		double maxX = 0.0;
+		double maxY = 0.0;
+		if (n == 1)
+		{
+			FrameworkElement single = Tile(entries[0], text, hover, font);
+			Canvas.SetLeft(single, pad);
+			Canvas.SetTop(single, pad);
+			canvas.Children.Add(single);
+			maxX = pad + tileW;
+			maxY = pad + tileH;
+		}
+		else
+		{
+			double radius = 140.0;
+			double spread = 90.0;
+			double angleStart = 0.0;
+			double angleEnd = 0.0;
+			switch (_edge)
+			{
+			case DockEdge.Left:
+				angleStart = -spread / 2.0;
+				angleEnd = spread / 2.0;
+				break;
+			case DockEdge.Right:
+				angleStart = spread / 2.0;
+				angleEnd = -spread / 2.0;
+				break;
+			default:
+				angleStart = -spread / 2.0;
+				angleEnd = spread / 2.0;
+				break;
+			}
+			double fanH = tileH + 2.0 * radius;
+			for (int i = 0; i < n; i++)
+			{
+				double t = (double)i / (double)(n - 1);
+				double angle = angleStart + (angleEnd - angleStart) * t;
+				double sin = Math.Sin(angle * Math.PI / 180.0);
+				double cos = Math.Cos(angle * Math.PI / 180.0);
+				double dx = 0.0;
+				double dy = 0.0;
+				switch (_edge)
+				{
+				case DockEdge.Left:
+					dx = cos * radius;
+					dy = sin * radius;
+					break;
+				case DockEdge.Right:
+					dx = -cos * radius;
+					dy = sin * radius;
+					break;
+				default:
+					dx = sin * radius;
+					dy = -cos * radius;
+					break;
+				}
+				FrameworkElement tile = Tile(entries[i], text, hover, font);
+				Canvas.SetLeft(tile, pad + dx - tileW / 2.0);
+				Canvas.SetTop(tile, pad + fanH / 2.0 - dy - tileH / 2.0);
+				canvas.Children.Add(tile);
+				maxX = Math.Max(maxX, pad + dx + tileW / 2.0);
+				maxY = Math.Max(maxY, pad + fanH / 2.0 - dy + tileH / 2.0);
+			}
+		}
+		canvas.Width = maxX + pad;
+		canvas.Height = maxY + pad;
+		return canvas;
+	}
+
+	private static string NormalizeView(string folderStackView)
+	{
+		if (string.Equals(folderStackView, "fan", StringComparison.OrdinalIgnoreCase))
+		{
+			return "fan";
+		}
+		if (string.Equals(folderStackView, "list", StringComparison.OrdinalIgnoreCase))
+		{
+			return "list";
+		}
+		return "grid";
 	}
 
 	private FrameworkElement Tile(string path, Brush text, Brush hover, FontFamily font)

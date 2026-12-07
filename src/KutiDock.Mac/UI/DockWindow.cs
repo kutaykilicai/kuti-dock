@@ -1937,7 +1937,7 @@ internal sealed class DockWindow : Window
 			return;
 		}
 		Rect rect = ToWindow(_layout.Starts[num2], _iconBase, _layout.Sizes[num2], _layout.Sizes[num2]);
-		(_stack = new StackWindow(anchor: new RECT(_windowPx.Left + (int)Math.Round(rect.Left * _scale), _windowPx.Top + (int)Math.Round(rect.Top * _scale), _windowPx.Left + (int)Math.Round(rect.Right * _scale), _windowPx.Top + (int)Math.Round(rect.Bottom * _scale)), item: item, scale: _scale, edge: Edge, closed: delegate(bool byOutsideClick)
+		(_stack = new StackWindow(anchor: new RECT(_windowPx.Left + (int)Math.Round(rect.Left * _scale), _windowPx.Top + (int)Math.Round(rect.Top * _scale), _windowPx.Left + (int)Math.Round(rect.Right * _scale), _windowPx.Top + (int)Math.Round(rect.Bottom * _scale)), item: item, scale: _scale, edge: Edge, folderStackView: _config.Settings.FolderStackView, closed: delegate(bool byOutsideClick)
 		{
 			if (byOutsideClick)
 			{

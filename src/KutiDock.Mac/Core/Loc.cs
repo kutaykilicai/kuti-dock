@@ -74,7 +74,11 @@ internal static class Loc
 		["Language"] = "Dil",
 		["Same as Windows"] = "Windows ile aynı",
 		["English"] = "English",
-		["Türkçe"] = "Türkçe"
+		["Türkçe"] = "Türkçe",
+		["Folder stack"] = "Klasör yığını",
+		["Grid"] = "Izgara",
+		["Fan"] = "Yelpaze",
+		["List"] = "Liste"
 	};
 
 	public static void Init(string? setting)

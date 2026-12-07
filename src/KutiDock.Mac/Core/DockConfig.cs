@@ -53,11 +53,21 @@ internal sealed class DockSettings
 
     public int GlassIntensity { get; set; } = 60;
 
+    /// <summary>How folder stacks are shown: "grid", "fan" or "list".</summary>
+    public string FolderStackView { get; set; } = "grid";
+
     public void Clamp()
     {
         IconSize = Math.Clamp(IconSize, 16, 128);
         MagnifiedSize = Math.Clamp(MagnifiedSize, IconSize, 256);
         GlassIntensity = Math.Clamp(GlassIntensity, 0, 100);
+        FolderStackView = (FolderStackView ?? "").ToLowerInvariant() switch
+        {
+            "grid" => "grid",
+            "fan" => "fan",
+            "list" => "list",
+            _ => "grid"
+        };
     }
 }
 

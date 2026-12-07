@@ -1,5 +1,9 @@
 # Değişiklik günlüğü
 
+## 1.8.4
+
+- Klasör yığınına yelpaze ve liste görünümü eklendi; varsayılan ızgara. Görünüm Ayarlar'dan seçilir.
+
 ## 1.8.3
 
 - **Liquid Glass (HM-dev3) GPU cam:** Dock plakası ve üst menü çubuğu için GPU bazlı sıvı cam efekti. 8 hazır ayar (Obsidian, iOS Bubble, Crystal, Hydro, Burgundy, Frosted, Daylight, Feather Eco) ve 0–100 yoğunluk kaydırgacı eklendi; merkez alan okunurluk için her zaman sakin buzlu bir yüzey korur.
