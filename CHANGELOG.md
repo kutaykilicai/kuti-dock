@@ -1,5 +1,9 @@
 # Değişiklik günlüğü
 
+## 1.8.5
+
+- **Üst menü çubuğu:** 1.8.3'te eklenen GPU Liquid Glass katmanı her açılışta `Vector4` shader sabiti yüzünden düşüyordu; metin renkleri uygulanmadan çubuk gri ve siyah kalıyordu. Üst çubuk 1.7.9–1.8.2 akrilik görünümüne döndü (koyu `#161922`, beyaz yazı). Dock camı değişmedi.
+
 ## 1.8.3
 
 - **Liquid Glass (HM-dev3) GPU cam:** Dock plakası ve üst menü çubuğu için GPU bazlı sıvı cam efekti. 8 hazır ayar (Obsidian, iOS Bubble, Crystal, Hydro, Burgundy, Frosted, Daylight, Feather Eco) ve 0–100 yoğunluk kaydırgacı eklendi; merkez alan okunurluk için her zaman sakin buzlu bir yüzey korur.
